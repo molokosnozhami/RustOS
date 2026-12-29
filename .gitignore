@@ -1,3 +1,9 @@
 /target/
 /.rustos/
-
+/.snapshots/
+/Obsidian/
+/prompts/
+*.img
+*.qcow2
+.env
+.env.*
