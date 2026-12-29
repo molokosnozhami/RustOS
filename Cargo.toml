@@ -1,0 +1,28 @@
+[package]
+name = "os"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+smoltcp = { version = "=0.13.1", default-features = false, features = [
+    "medium-ethernet", "proto-ipv4", "socket-dhcpv4", "socket-icmp",
+    "socket-udp", "socket-tcp", "socket-tcp-reno", "auto-icmp-echo-reply",
+    "iface-neighbor-cache-count-8",
+] }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+
+
+[features]
+memory-test = []
+boot-growth = []
+

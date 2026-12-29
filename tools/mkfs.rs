@@ -1,0 +1,253 @@
+//! Create an image or install a verified ELF on the launcher's private copy.
+#[allow(dead_code)]
+#[path = "../boot/elf.rs"]
+mod elf;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+#[allow(dead_code)]
+#[path = "../src/fs.rs"]
+mod fs;
+mod host_buffer;
+mod v1;
+use host_buffer::Buffer;
+
+impl fs::Blocks for File {
+    fn capacity(&self) -> u64 {
+        self.metadata().map_or(0, |m| m.len() / 512)
+    }
+    fn read(&mut self, lba: u64, buf: &mut fs::Sector) -> fs::Result<()> {
+        self.seek(SeekFrom::Start(lba * 512)).map_err(|_| "seek")?;
+        self.read_exact(buf).map_err(|_| "read")
+    }
+    fn write(&mut self, lba: u64, buf: &fs::Sector) -> fs::Result<()> {
+        self.seek(SeekFrom::Start(lba * 512)).map_err(|_| "seek")?;
+        self.write_all(buf).map_err(|_| "write")
+    }
+    fn flush(&mut self) -> fs::Result<()> {
+        self.sync_data().map_err(|_| "flush")
+    }
+}
+
+impl fs::Blocks for &mut File {
+    fn capacity(&self) -> u64 {
+        fs::Blocks::capacity(*self)
+    }
+    fn read(&mut self, lba: u64, buf: &mut fs::Sector) -> fs::Result<()> {
+        fs::Blocks::read(*self, lba, buf)
+    }
+    fn write(&mut self, lba: u64, buf: &fs::Sector) -> fs::Result<()> {
+        fs::Blocks::write(*self, lba, buf)
+    }
+    fn flush(&mut self) -> fs::Result<()> {
+        fs::Blocks::flush(*self)
+    }
+}
+
+fn matches_kernel(image: &mut File, kernel: &[u8]) -> fs::Result<bool> {
+    let mut vol = fs::Volume::mount_read_only(image)?;
+    match vol.inspect(fs::KERNEL_PATH, |n, _| Ok(n)) {
+        Err(fs::MISSING) => return Ok(false),
+        Err(e) => return Err(e),
+        Ok(n) if n != kernel.len() => return Ok(false),
+        Ok(_) => {}
+    }
+    let mut pos = 0;
+    let mut same = true;
+    vol.read(fs::KERNEL_PATH, |part| {
+        same &= kernel.get(pos..pos + part.len()) == Some(part);
+        pos += part.len();
+        Ok(())
+    })?;
+    Ok(same && pos == kernel.len())
+}
+
+fn install(image: &mut File, kernel: &[u8]) -> fs::Result<()> {
+    elf::parse(kernel.len(), kernel)?;
+    let mut first = [0; 512];
+    fs::Blocks::read(image, 1, &mut first)?;
+    let managed = &first[8..16] == b"RUSTLDR2";
+    if managed && matches_kernel(image, kernel)? {
+        return Ok(());
+    }
+    let mut vol = fs::Volume::mount(&mut *image)?;
+    match vol.cd(b"/boot") {
+        Ok(()) => (),
+        Err(fs::MISSING) => vol.mkdir(b"/boot")?,
+        Err(_) => return Err("cannot open /boot as a directory"),
+    }
+    match vol.inspect(fs::KERNEL_PATH, |_, _| Ok(())) {
+        Ok(()) if !managed => {
+            return Err("existing user file /boot/kernel.elf, refusing to overwrite")
+        }
+        Ok(()) | Err(fs::MISSING) => (),
+        Err(e) => return Err(e),
+    }
+    vol.write(fs::KERNEL_PATH, kernel)?;
+    vol.checkpoint()?;
+    drop(vol);
+    if !matches_kernel(image, kernel)? {
+        return Err("kernel verification failed");
+    }
+    Ok(())
+}
+
+// Internal modes for the locked, disposable copy used by rustfs.sh.
+fn put(image: &mut File, path: &[u8], data: &[u8], replace: bool) -> fs::Result<()> {
+    let mut vol = fs::Volume::mount(&mut *image)?.protect_boot()?;
+    if path.starts_with(b"/bin/") && vol.metadata(b"/bin") == Err(fs::MISSING) {
+        vol.mkdir(b"/bin")?
+    }
+    if replace || vol.metadata(path) == Err(fs::MISSING) {
+        vol.write(path, data)?;
+        vol.checkpoint()?;
+    }
+    drop(vol);
+    let mut verify = fs::Volume::mount_read_only(image)?;
+    let mut pos = 0;
+    verify.read(path, |part| {
+        if data.get(pos..pos + part.len()) != Some(part) {
+            return Err("verification failed or existing file differs");
+        }
+        pos += part.len();
+        Ok(())
+    })?;
+    if pos != data.len() {
+        return Err("verification failed or existing file differs");
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let path = args.next().ok_or("missing output file")?;
+    let mut sectors = fs::DEFAULT_SECTORS;
+    let mut import = None;
+    let mut kernel = None;
+    // Keep the template self-contained. No dependency on loose build files.
+    if let Some(mode) = args.peek().cloned() {
+        if mode == "--put-copy" || mode == "--get" || mode == "--apps-copy" || mode == "--base-copy"
+        {
+            args.next();
+            let mut image = std::fs::OpenOptions::new()
+                .read(true)
+                .write(mode != "--get")
+                .open(&path)?;
+            if !image.metadata()?.is_file() {
+                return Err("expected regular image".into());
+            }
+            let arg = args.next().ok_or("missing path")?;
+            if mode == "--get" {
+                let mut vol = fs::Volume::mount_read_only(image)?;
+                let mut out = std::io::stdout().lock();
+                vol.read(arg.as_encoded_bytes(), |part| {
+                    out.write_all(part).map_err(|_| "output")
+                })?;
+                out.flush()?;
+            } else {
+                if mode == "--put-copy" {
+                    let dest = args.next().ok_or("missing destination")?;
+                    put(
+                        &mut image,
+                        dest.as_encoded_bytes(),
+                        &std::fs::read(arg)?,
+                        true,
+                    )?;
+                } else {
+                    let apps = ["hello", "count", "copy", "box", "sh", "net","startx","tiles","pixels"];
+                    let count = if mode == "--base-copy" { 3 } else { apps.len() };
+                    if mode=="--apps-copy" {put(&mut image,b"/guide.txt",include_bytes!("../sdk/desktop/guide.txt"),false)?;}
+                    for name in &apps[..count] {
+                        let data = std::fs::read(std::path::Path::new(&arg).join(name))?;
+                        put(&mut image, format!("/bin/{name}").as_bytes(), &data, false)?;
+                    }
+                }
+                image.sync_all()?;
+            }
+            return Ok(());
+        }
+        if mode == "--check-system" || mode == "--install-system" {
+            args.next();
+            let template = File::open(args.next().ok_or("missing template")?)?;
+            if args.next().is_some() {
+                return Err("unexpected option".into());
+            }
+            let mut source = fs::Volume::mount_read_only(template)?;
+            source.inspect(fs::KERNEL_PATH, elf::parse)?;
+            let mut bytes = Vec::new();
+            source.read(fs::KERNEL_PATH, |part| {
+                bytes.extend_from_slice(part);
+                Ok(())
+            })?;
+            let update = mode == "--install-system";
+            let mut image = std::fs::OpenOptions::new()
+                .read(true)
+                .write(update)
+                .open(path)?;
+            if update {
+                install(&mut image, &bytes)?;
+                image.sync_all()?;
+            } else if !matches_kernel(&mut image, &bytes)? {
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+    }
+    while let Some(opt) = args.next() {
+        if opt == "--from-v1" {
+            import = Some(args.next().ok_or("missing v1 path")?);
+        } else if opt == "--kernel" {
+            kernel = Some(std::fs::read(args.next().ok_or("missing ELF path")?)?);
+        } else if opt == "--sectors" {
+            sectors = args
+                .next()
+                .ok_or("missing sector count")?
+                .to_str()
+                .ok_or("invalid count")?
+                .parse()?;
+        } else {
+            return Err("unknown option".into());
+        }
+    }
+    let mut image = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let meta = image.metadata()?;
+    if !meta.is_file() || meta.len() != 0 || sectors > fs::LBA48_SECTORS {
+        return Err("expected empty file and valid LBA48 disk size".into());
+    }
+    image.set_len(sectors * 512)?;
+    fs::format_new(&mut image, sectors)?;
+    if let Some(old) = import {
+        let mut source = File::open(old)?;
+        let entries = v1::import(&mut source, &mut fs::Volume::mount(&mut image)?)?;
+        let mut check = fs::Volume::mount(&mut image)?;
+        if check.space()?.2 as usize != entries.len() {
+            return Err("entry count changed".into());
+        }
+        for (path, data) in &entries {
+            if let Some(expected) = data {
+                let mut actual = Vec::new();
+                check.read(path, |part| {
+                    actual.extend_from_slice(part);
+                    Ok(())
+                })?;
+                if actual != *expected {
+                    return Err("file verification failed".into());
+                }
+            } else {
+                check.cd(path)?;
+            }
+        }
+        println!(
+            "RustFS v{} — перенесено и проверено записей: {}",
+            check.version(),
+            entries.len()
+        );
+    }
+    if let Some(bytes) = kernel {
+        install(&mut image, &bytes)?;
+    }
+    image.sync_all()?;
+    Ok(())
+}
