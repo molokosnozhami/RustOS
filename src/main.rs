@@ -4,17 +4,27 @@
 use core::arch::asm;
 use core::panic::PanicInfo;
 
+#[allow(dead_code)]
+mod ab;
 mod editor;
 mod fs;
+mod hardware;
 mod idle;
+mod install;
+#[allow(dead_code)]
+#[path = "../boot/elf.rs"]
+mod kernel_elf;
+mod live;
 mod machine;
 mod memops;
 mod memory;
 mod net;
 mod pci;
+mod smp;
 mod storage;
 mod tasks;
 mod terminal;
+mod usb;
 
 use machine::*;
 use memory::Buffer;
@@ -33,6 +43,7 @@ pub extern "C" fn kmain(map_entries: usize) -> ! {
     let mut vga = VgaText::new();
     let device = pci::find_storage_controller(&serial);
     idle::init();
+    let cpus = unsafe { smp::discover() };
     if let Err(e) = unsafe { memory::init(map_entries, device.as_ref().and_then(storage::abar)) } {
         serial.write_str("Memory initialization failed: ");
         serial.write_str(e);
@@ -50,8 +61,19 @@ pub extern "C" fn kmain(map_entries: usize) -> ! {
     #[cfg(feature = "boot-growth")]
     check_large_image();
     idle::enable();
+    smp::start(cpus);
+    if live::mode() != 0 {
+        usb::init()
+    }
     net::init();
-    let disk = storage::probe(device).map(|mut disk| {
+    let disk = if live::mode() == 3 {
+        Err("Live diagnostics: no automount")
+    } else if live::mode() != 0 {
+        storage::ram()
+    } else {
+        storage::probe(device).and_then(install::mount)
+    }
+    .map(|mut disk| {
         disk.on_complete(tasks::disk_checkpoint);
         disk
     });

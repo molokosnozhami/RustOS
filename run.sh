@@ -5,6 +5,10 @@ cd -- "$(dirname -- "$0")"
 machine=q35
 disk="SATA / AHCI"
 live=false
+usb=false
+usbmodel=ohci
+usbmode=2
+cpus=${RUSTOS_CPUS:-$(nproc)}
 display=(-display none)
 custom=
 video=0
@@ -20,6 +24,11 @@ while (($#)); do
         sata) machine=q35; disk="SATA / AHCI" ;;
         ata)  machine=pc;  disk="ATA / IDE" ;;
         --live) live=true ;;
+        --usb) usb=true; live=true ;;
+        --usb=*) usb=true; live=true; usbmodel=${opt#--usb=} ;;
+        --diagnostic) usb=true; live=true; usbmode=3 ;;
+        --menu) usb=true; live=true; usbmode=0; display=() ;;
+        --cpus=*) cpus=${opt#--cpus=} ;;
         --gui|--gui=1024x768) video=1 ;;
         --gui=800x600) video=2 ;;
         --gui=1024x768x16) video=3 ;;
@@ -28,10 +37,29 @@ while (($#)); do
         --net=none) nic=(-nic none) ;;
         --net=user) nic=(-netdev user,id=lan,ipv6=off -device e1000,netdev=lan,romfile=) ;;
         --image=*) custom=${opt#--image=} ;;
-        *) echo "Использование: ./run.sh [sata|ata] [--live] [--vga] [--gui[=800x600|1024x768]] [--net user|none] [--image=FILE]" >&2; exit 2 ;;
+        *) echo "Использование: ./run.sh [sata|ata] [--live|--usb[=ohci|uhci|ehci|ich9|xhci] [--menu|--diagnostic]] [--cpus=N] [--vga] [--gui[=800x600|1024x768]] [--net user|none] [--image=FILE]" >&2; exit 2 ;;
     esac
 done
 
+[[ $cpus =~ ^[1-9][0-9]*$ ]] || exit 2
+if $usb; then
+    [[ -z $custom && $video -le 1 ]] || { echo "USB Live: только штатный образ и --gui без выбора разрешения" >&2; exit 2; }
+    if ((video)); then usbmode=1; display=(); fi
+    source tools/usb-model.sh
+    usb_model "$usbmodel"
+    if [[ ! -s target/rust-usb.img ]]; then ./tools/build-usb-live.sh; fi
+    image=$(mktemp target/usb-session.XXXXXXXX)
+    trap 'rm -f -- "$image"' EXIT
+    cp --reflink=auto target/rust-usb.img "$image"
+    printf '%b' "\\x$(printf '%02x' "$((128+usbmode))")" | dd of="$image" bs=1 seek=509 count=1 conv=notrunc status=none
+    echo "RustOS USB Live | $usbmodel | 512 MiB | Изменения в RAM до перезагрузки. Выход: Ctrl+A, x"
+    qemu-system-x86_64 -machine "$machine,i8042=off" -m 512M -smp "$cpus" "${nic[@]}" \
+        "${controllers[@]}" -drive "file=$image,format=raw,if=none,id=stick" \
+        -device usb-storage,id=flash,bus=u.0,port=1,drive=stick,bootindex=1 \
+        -device "$keyboard" -device "$pointer" \
+        "${display[@]}" -monitor none -serial mon:stdio
+    exit
+fi
 if ((video)) && [[ -z $custom ]]; then live=true; fi
 known_volume() {
     printf RUSTFS02 | cmp -s -i 65536:0 -n 8 "$1" - ||
@@ -132,6 +160,6 @@ if ((video)); then
     printf '%b' "\\0$video" | dd of="$image" bs=1 seek=509 count=1 conv=notrunc status=none
 fi
 echo "RustOS | 512 MiB | $disk | Выход из QEMU — Ctrl+A, затем x"
-qemu-system-x86_64 -machine "$machine" -m 512M -smp 1 "${nic[@]}" \
+qemu-system-x86_64 -machine "$machine" -m 512M -smp "$cpus" "${nic[@]}" \
     -drive "file=$image,format=raw,if=ide,index=0" \
     "${display[@]}" -monitor none -serial mon:stdio

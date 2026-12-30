@@ -47,7 +47,30 @@ impl Console<'_> {
     pub(crate) fn maintenance(&mut self, fs: &mut Volume<Disk>, line: &[u8]) -> Result<()> {
         let (cmd, args) = split(line);
         match cmd {
+            b"hw" => crate::hardware::report(self, args, Some(fs.version())),
+            b"install" => {
+                if let Err(e) = crate::install::command(self, Some(fs), args, true) {
+                    self.error(e)
+                }
+                Ok(())
+            }
+            b"usb" => {
+                if let Err(e) = crate::usb::command(self, Some(fs), args) {
+                    self.error(e)
+                }
+                Ok(())
+            }
             b"edit" => edit(self, fs, required(args)?),
+            b"recover" => {
+                if let Err(e) = recover(self, fs, args) {
+                    self.error(e)
+                }
+                Ok(())
+            }
+            b"cpu" => {
+                crate::smp::report_user(self);
+                Ok(())
+            }
             b"disk" => {
                 self.write_str(self.disk_status);
                 Ok(())
@@ -141,7 +164,7 @@ impl Console<'_> {
                     Some(Key::Backspace) => return Some(Ok(Some(8))),
                     None => (),
                 },
-                idle::Input::Mouse(_) => continue,
+                idle::Input::Mouse(_) | idle::Input::PointerLost => continue,
                 idle::Input::Overflow => return Some(Err("input overflow")),
             }
         }
@@ -201,13 +224,35 @@ impl Console<'_> {
         &mut self,
         buf: &'b mut [u8],
         mut volume: Option<&mut Volume<Disk>>,
-        editor_mode: bool,
+        mut editing: Option<(&mut Editor<'_>, &[u8], &mut Autosave)>,
     ) -> &'b [u8] {
+        let editor_mode = editing.is_some();
         let mut length = 0usize;
         let mut displayed = 0usize;
         let mut invalid = false;
         let mut escape = 0;
         loop {
+            if let (Some((doc, path, timer)), Some(fs)) = (editing.as_mut(), volume.as_deref_mut())
+            {
+                if doc.pending && idle::now() >= timer.due {
+                    let before = idle::now();
+                    self.write_byte(b'\n');
+                    match doc.snapshot(fs, path) {
+                        Ok(key) => {
+                            self.write_str("recovery #");
+                            self.number(key);
+                            self.write_str(" on disk, original unchanged; ms=");
+                            self.number((idle::now() - before) * idle::TICK_MS);
+                            self.write_byte(b'\n');
+                        }
+                        Err(e) => self.error(e),
+                    }
+                    timer.first = idle::now();
+                    timer.due = timer.first + 500;
+                    self.write_str("edit> ");
+                    self.bytes(&buf[..displayed]);
+                }
+            }
             if length % 64 == 63 {
                 tasks::checkpoint();
             }
@@ -238,7 +283,7 @@ impl Console<'_> {
                     }
                 }
                 Some(idle::Input::Scan(code)) => self.keyboard.decode(code),
-                Some(idle::Input::Mouse(_)) => continue,
+                Some(idle::Input::Mouse(_) | idle::Input::PointerLost) => continue,
                 Some(idle::Input::Overflow) => {
                     invalid = true;
                     self.keyboard = Keyboard::new();
@@ -355,11 +400,27 @@ pub fn run(vga: &mut VgaText, serial: &Serial, disk: Result<Disk>) -> ! {
         disk_status: status,
         editing: None,
     };
-    c.write_str(status);
-    let mut volume = disk.and_then(Volume::mount).and_then(Volume::protect_boot);
+    if disk.is_ok() {
+        c.write_str(status);
+    }
+    let mut launch_desktop = crate::video::mode().is_some();
+    if crate::live::mode() != 0 {
+        c.write_str("Live: RAM changes are temporary. Type hw for COM1 report, usb for devices.\n");
+        if crate::live::mode() == 1 && !launch_desktop {
+            c.write_str("VBE failed: text console / COM1\n");
+        }
+        if let Err(e) = crate::usb::ready() {
+            c.write_str("USB unavailable: ");
+            c.write_str(e);
+            c.write_str("; console via PS/2 or COM1\n");
+            launch_desktop = false;
+        }
+    }
+    let mut volume = disk.and_then(Volume::mount).and_then(crate::install::data);
     match &volume {
         Ok(v) if v.recovered => c.write_str("RustFS: warning, only one valid journal bank\n"),
         Ok(_) => c.write_str("RustFS mounted on /\n"),
+        Err(_) if crate::live::mode() == 3 => c.write_str("Live diagnostics: no automount\n"),
         Err(e) => {
             c.write_str("\nRustFS unavailable: ");
             c.write_str(e);
@@ -368,8 +429,11 @@ pub fn run(vga: &mut VgaText, serial: &Serial, disk: Result<Disk>) -> ! {
     }
 
     let mut line = [0; COMMAND_BUFFER_SIZE];
-    if let Ok(fs) = volume.as_mut() {
-        if crate::video::mode().is_some() {
+    if let Some(fs) = volume.as_mut().ok().filter(|_| !crate::install::rescue()) {
+        if fs.point(0, &mut [0; 1024]).is_ok() {
+            c.write_str("Documents available: recover (desktop Alt+R)\n");
+        }
+        if launch_desktop {
             if let Err(e) = tasks::apps::run(fs, c, b"/bin/startx") {
                 c.error(e)
             }
@@ -386,7 +450,7 @@ pub fn run(vga: &mut VgaText, serial: &Serial, disk: Result<Disk>) -> ! {
     loop {
         monitor::notices(c);
         c.write_str("rustos$ ");
-        let input = c.read_line(&mut line, volume.as_mut().ok(), false);
+        let input = c.read_line(&mut line, volume.as_mut().ok(), None);
         if let Err(e) = execute(c, trim(input), status, &mut volume) {
             c.error(e);
         }
@@ -502,7 +566,7 @@ fn execute(
     match cmd {
         b"" => (),
         b"help" => c.write_str(
-            "help  clear  ascii  mem [-v]  memtest  disk  df  reboot\n\
+            "help  clear  ascii  mem [-v]  memtest  disk  df  cpu  hw  usb  recover  reboot\n\
              pwd  ls [path]  cd [dir]  mkdir dir  rmdir dir\n\
              touch file  cat file  edit file  mv old new  rm file\n\
              echo text > file   echo text >> file\n\
@@ -534,6 +598,9 @@ fn execute(
         #[cfg(feature = "memory-test")]
         b"memfault" => memory::fault_test(args)?,
         b"disk" => c.write_str(status),
+        b"hw" => crate::hardware::report(c, args, volume.as_ref().ok().map(|v| v.version()))?,
+        b"install" => crate::install::command(c, volume.as_mut().ok(), args, false)?,
+        b"usb" => crate::usb::command(c, volume.as_mut().ok(), args)?,
         b"reboot" if args.is_empty() => {
             c.write_str("Rebooting...\n");
             unsafe {
@@ -611,6 +678,8 @@ fn execute(
                     }
                 }
                 b"edit" => edit(c, fs, required(args)?)?,
+                b"recover" => recover(c, fs, args)?,
+                b"cpu" => crate::smp::report_user(c),
                 _ => {
                     use core::fmt::Write;
                     let (pid, code) = tasks::apps::run(fs, c, line)?;
@@ -661,8 +730,72 @@ fn number(s: &[u8]) -> Result<usize> {
         .ok_or("expected line number")
 }
 
+fn recover(c: &mut Console, fs: &mut Volume<Disk>, args: &[u8]) -> Result<()> {
+    let (action, args) = split(args);
+    let mut buf = [0; 1024];
+    if action.is_empty() || action == b"list" {
+        for i in 0.. {
+            match fs.point(i, &mut buf) {
+                Ok((key, len, n, pin)) => {
+                    c.write_str("#");
+                    c.number(key);
+                    c.write_str(" ");
+                    c.bytes(&buf[..n]);
+                    c.write_str(" ");
+                    c.number(len as u64);
+                    c.write_str(if pin {
+                        " B pinned\n"
+                    } else {
+                        " B independent\n"
+                    })
+                }
+                Err(crate::fs::MISSING) => {
+                    if i == 0 {
+                        c.write_str("No recovery points\n")
+                    }
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        c.write_str("recover view ID [offset] | recover copy ID NEW | recover drop ID yes | leave for later: no action\n");
+        return Ok(());
+    }
+    let (key, dest) = split(args);
+    let key = number(key)? as u64;
+    match action {
+        b"view" => {
+            let n = fs.preview(
+                key,
+                if dest.is_empty() || dest == b"0" {
+                    0
+                } else {
+                    number(dest)?
+                },
+                &mut buf,
+            )?;
+            for b in &mut buf[..n] {
+                if *b < 32 && !matches!(*b, b'\n' | b'\t') {
+                    *b = b'.'
+                }
+            }
+            c.bytes(&buf[..n]);
+            c.write_byte(b'\n')
+        }
+        b"copy" => fs.restore(key, required(dest)?)?,
+        b"drop" if dest == b"yes" => fs.discard_point(key)?,
+        _ => return Err("use recover for help; deletion requires yes"),
+    }
+    Ok(())
+}
+#[derive(Default)]
+struct Autosave {
+    first: u64,
+    due: u64,
+}
 fn edit(c: &mut Console, fs: &mut Volume<Disk>, path: &[u8]) -> Result<()> {
     let mut pending = Buffer::<u8, { editor::PENDING }>::filled(0)?;
+    let mut timer = Autosave::default();
     let mut doc = Editor::open(fs, path, &mut pending[..])?;
     let mut input = [0; COMMAND_BUFFER_SIZE];
     let mut page = Buffer::<u8, { editor::PAGE }>::filled(0)?;
@@ -702,7 +835,7 @@ fn edit(c: &mut Console, fs: &mut Volume<Disk>, path: &[u8]) -> Result<()> {
             show = false;
         }
         c.write_str("edit> ");
-        let line = c.read_line(&mut input, Some(fs), true);
+        let line = c.read_line(&mut input, Some(fs), Some((&mut doc, path, &mut timer)));
         let (op, args) = split(line);
         match line {
             b":q!" => return doc.discard(fs),
@@ -720,6 +853,13 @@ fn edit(c: &mut Console, fs: &mut Volume<Disk>, path: &[u8]) -> Result<()> {
                 c.write_str(" B on disk");
                 if doc.dirty {
                     c.write_str(" (unsaved)");
+                    if doc.point != 0 {
+                        c.write_str(" recovery #");
+                        c.number(doc.point)
+                    }
+                    if doc.pending {
+                        c.write_str(" newer edits unprotected")
+                    }
                 }
                 c.write_byte(b'\n');
             }
@@ -788,6 +928,7 @@ fn edit(c: &mut Console, fs: &mut Volume<Disk>, path: &[u8]) -> Result<()> {
                 Err(e) => c.error(e),
             },
             _ => {
+                let first = !doc.pending;
                 let mut reset = false;
                 let change = if !line.starts_with(b":") || line.starts_with(b"::") {
                     doc.change(fs, b"append", 0, line.strip_prefix(b":").unwrap_or(line))
@@ -807,6 +948,10 @@ fn edit(c: &mut Console, fs: &mut Volume<Disk>, path: &[u8]) -> Result<()> {
                 if let Err(e) = change {
                     c.error(e);
                 } else {
+                    if first {
+                        timer.first = idle::now()
+                    }
+                    timer.due = (idle::now() + 500).min(timer.first + 3000);
                     if reset {
                         current = FIRST;
                         depth = 0;

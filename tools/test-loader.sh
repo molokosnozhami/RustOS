@@ -30,6 +30,20 @@ for bus in sata ata; do
     echo "PASS $bus fragmented kernel $(stat -c %s target/boot-growth/x86_64-unknown-linux-gnu/release/os) bytes, 2 MiB extra BSS, unchanged boot area"
 done
 
+# The BIOS path must also follow fragmented extents, not a fixed raw kernel.
+target/mkfs "$work/large-usb.img" --usb-live "$large" "$normal"
+printf '\202' | dd of="$work/large-usb.img" bs=1 seek=509 count=1 conv=notrunc status=none
+coproc VM { exec timeout 45s qemu-system-x86_64 -machine q35 -m 512M -smp 4 -nic none \
+    -device pci-ohci,id=u -drive "file=$work/large-usb.img,format=raw,if=none,id=stick" \
+    -device usb-storage,bus=u.0,drive=stick,bootindex=1 -display none -monitor none -serial mon:stdio; }
+pid=$VM_PID
+input=${VM[1]}
+output=${VM[0]}
+expect 'PASS large ELF and zeroed BSS'
+[[ $response == *'BIOS EDD -> RAM seed'* ]]
+close_vm
+echo 'PASS USB Live fragmented kernel + extra BSS from BIOS seed'
+
 reject() {
     start_vm "$work/$1.img" sata 64
     diagnostic "RustOS stage 2: /boot/kernel.elf: $2"

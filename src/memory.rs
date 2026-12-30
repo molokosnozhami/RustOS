@@ -42,7 +42,7 @@ impl State {
     }
 }
 
-// Single CPU only. No allocations or blocking inside a critical section.
+// BSP only. AP workers never allocate or enter the scheduler.
 // Entry from an ISR is forbidden. Fail closed on accidental reentry.
 struct Global(UnsafeCell<Option<State>>);
 unsafe impl Sync for Global {}
@@ -79,7 +79,24 @@ pub unsafe fn init(count: usize, abar: Option<usize>) -> Result<()> {
     let info = map.info;
     let addr = info.metadata as *mut u32;
     addr.write_bytes(0, info.frames);
-    let pool = map.build(core::slice::from_raw_parts_mut(addr, info.frames))?;
+    let mut pool = map.build(core::slice::from_raw_parts_mut(addr, info.frames))?;
+    let staging = if crate::live::mode() != 0 {
+        let seed = crate::live::Seed::from_bios()?;
+        // The boot area is never part of a RustFS read. Keep it as a
+        // separate allocation so we can drop it after the CR3 handoff.
+        let drop_len = if crate::live::mode() == 3 {
+            seed.len
+        } else {
+            65536
+        };
+        pool.pin_seed(seed.start, drop_len)?;
+        if drop_len < seed.len {
+            pool.pin_seed(seed.start + drop_len, seed.len - drop_len)?
+        }
+        Some((Phys(seed.start), drop_len / PAGE))
+    } else {
+        None
+    };
     let mut state = State {
         pool,
         heap: heap::Heap::default(),
@@ -88,6 +105,18 @@ pub unsafe fn init(count: usize, abar: Option<usize>) -> Result<()> {
         mmio: mmio.len(),
     };
     state.install(mmio)?;
+    if let Some((addr, pages)) = staging {
+        use core::fmt::Write;
+        let before = state.pool.free;
+        state.pool.release(addr, pages, KERNEL)?;
+        let _ = writeln!(
+            crate::Serial,
+            "Live handoff: free KiB {} -> {} released={} KiB\r",
+            before * 4,
+            state.pool.free * 4,
+            pages * 4
+        );
+    }
     state.pool.check()?;
     GLOBAL.0.get().write(Some(state));
     Ok(())

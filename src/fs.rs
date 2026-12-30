@@ -15,6 +15,9 @@ use host_buffer::Buffer;
 pub type Sector = [u8; 512];
 pub type Result<T> = core::result::Result<T, &'static str>;
 pub trait Blocks {
+    fn seal_batch(&self, pages: &mut [Sector]) {
+        pages.iter_mut().for_each(seal)
+    }
     fn read(&mut self, lba: u64, sector: &mut Sector) -> Result<()>;
     fn write(&mut self, lba: u64, sector: &Sector) -> Result<()>;
     fn flush(&mut self) -> Result<()>;
@@ -45,8 +48,15 @@ const DRAFT: usize = 492;
 const STAGING: usize = 500;
 const CRC: usize = 508;
 
+#[path = "fs_check.rs"]
+mod check;
+#[path = "fs_recovery.rs"]
+mod recovery;
 #[path = "fs_spool.rs"]
 mod spool;
+pub const PINNED: &str = "original pinned by recovery; restore or discard first";
+pub const UNCERTAIN: &str = "commit uncertain; reboot and inspect before retry";
+pub const SAVED: &str = "saved; reopen required (cleanup or read failed)";
 
 // All fields indexed by lba() have the same width for a given layout.
 // CRC fields always use 4 bytes, lengths and generations always use 8.
@@ -155,7 +165,10 @@ const IS_DIR: &str = "is a directory";
 const INVALID: &str = "invalid name (1-56 UTF-8 bytes, letters, digits, dot, dash or underscore)";
 
 pub(crate) fn crc(bytes: &[u8]) -> u32 {
-    let mut value = !0u32;
+    crc_more(0, bytes)
+}
+pub(crate) fn crc_more(previous: u32, bytes: &[u8]) -> u32 {
+    let mut value = !previous;
     for &byte in bytes {
         value ^= byte as u32;
         for _ in 0..8 {
@@ -188,7 +201,7 @@ fn long(p: &Sector, i: usize) -> u64 {
 fn put_long(p: &mut Sector, i: usize, n: u64) {
     p[i..i + 8].copy_from_slice(&n.to_le_bytes());
 }
-fn seal(p: &mut Sector) {
+pub(crate) fn seal(p: &mut Sector) {
     let sum = crc(&p[..CRC]);
     set(p, CRC, sum);
 }
@@ -241,16 +254,18 @@ pub struct Volume<D> {
     // Nonzero only around a serialized graphical editor operation.
     // The persistent owner is stored in the recoverable spool list.
     pub draft_owner: u32,
-    disk: D,
+    pub(crate) disk: D,
     fmt: Layout,
     h: Sector,
     pages: Buffer<Sector, TX>,
     bank: usize,
     cwd: u64,
     failed: bool,
+    retiring: u64,
     pub recovered: bool,
     read_only: bool,
     protected: Option<[u64; 2]>,
+    mounted_system: bool,
 }
 
 fn load_header(disk: &mut impl Blocks, base: u64, end: u64) -> Result<Option<Sector>> {
@@ -316,12 +331,14 @@ impl<D: Blocks> Volume<D> {
             draft_owner: 0,
             read_only: true,
             protected: None,
+            mounted_system: false,
             disk,
             fmt: f,
             h,
             pages,
             bank,
             cwd: ROOT,
+            retiring: 0,
             failed: false,
             recovered,
         })
@@ -349,11 +366,44 @@ impl<D: Blocks> Volume<D> {
         Ok(self)
     }
 
-    fn writable(&self, id: u64) -> Result<()> {
+    #[allow(dead_code)]
+    pub fn mount_system(&mut self) -> Result<()> {
+        self.protected = Some([self.resolve(b"/bin")?, self.resolve(b"/boot")?]);
+        self.mounted_system = true;
+        Ok(())
+    }
+
+    // The two immutable mountpoints live in the data tree. Resolve the
+    // working directory separately when a program uses a relative name.
+    #[allow(dead_code)]
+    pub fn system_cwd(&self, path: &[u8]) -> Option<&'static [u8]> {
+        if !self.mounted_system {
+            return None;
+        }
+        let [bin, boot] = self.protected?;
+        let mut parts = path
+            .split(|b| *b == b'/')
+            .filter(|p| !p.is_empty() && *p != b".");
+        if parts.clone().any(|p| p == b"..") {
+            return None;
+        }
+        if path.starts_with(b"/") || self.cwd == ROOT {
+            return matches!(parts.next()?, b"bin" | b"boot").then_some(b"/");
+        }
+        if self.cwd == bin {
+            Some(b"/bin")
+        } else if self.cwd == boot {
+            Some(b"/boot")
+        } else {
+            None
+        }
+    }
+
+    fn writable(&mut self, id: u64) -> Result<()> {
         if self.protected.is_some_and(|ids| ids.contains(&id)) {
             return Err("protected boot file");
         }
-        Ok(())
+        self.check_pin(id)
     }
 
     fn ready(&self) -> Result<()> {
@@ -415,7 +465,7 @@ impl<D: Blocks> Volume<D> {
         Ok(p)
     }
 
-    fn stage(&mut self, id: u64, mut p: Sector) -> Result<()> {
+    fn stage(&mut self, id: u64, p: Sector) -> Result<()> {
         let f = self.fmt;
         self.check(id)?;
         let n = self.log_len();
@@ -426,9 +476,7 @@ impl<D: Blocks> Volume<D> {
         if i == n {
             f.set(&mut self.h, f.log_len, n as u64 + 1);
         }
-        seal(&mut p);
         f.set(&mut self.h, f.record(i), id);
-        set(&mut self.h, f.record(i) + f.word, get(&p, CRC));
         self.pages[i] = p;
         Ok(())
     }
@@ -458,15 +506,24 @@ impl<D: Blocks> Volume<D> {
         self.failed = true;
         let bank = 1 - self.bank;
         let base = BANKS[bank];
+        let count = self.log_len();
+        self.disk.seal_batch(&mut self.pages[..count]);
         for i in 0..self.log_len() {
+            set(
+                &mut self.h,
+                self.fmt.record(i) + self.fmt.word,
+                get(&self.pages[i], CRC),
+            );
             self.disk.write(base + 1 + i as u64, &self.pages[i])?;
         }
         self.disk.flush()?;
         let generation = long(&self.h, 8).checked_add(1).ok_or(BAD)?;
         put_long(&mut self.h, 8, generation);
         seal(&mut self.h);
-        self.disk.write(base, &self.h)?;
-        self.disk.flush()?;
+        self.disk
+            .write(base, &self.h)
+            .and_then(|_| self.disk.flush())
+            .map_err(|_| UNCERTAIN)?;
         self.bank = bank;
         self.failed = false;
         Ok(())
@@ -596,6 +653,9 @@ impl<D: Blocks> Volume<D> {
     fn parent_name<'a>(&mut self, path: &'a [u8]) -> Result<(u64, &'a [u8])> {
         let cut = path.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
         let parent = self.resolve(&path[..cut])?;
+        if self.mounted_system && self.protected.is_some_and(|ids| ids.contains(&parent)) {
+            return Err("protected boot file");
+        }
         let s = &path[cut..];
         if !valid_name(s) {
             return Err(INVALID);
@@ -833,7 +893,7 @@ impl<D: Blocks> Volume<D> {
     }
 
     #[allow(dead_code)]
-    pub fn check_writable(&self, id: u64) -> Result<()> {
+    pub fn check_writable(&mut self, id: u64) -> Result<()> {
         self.writable(id)
     }
 
@@ -1076,6 +1136,7 @@ impl<D: Blocks> Volume<D> {
             return Err(FULL);
         }
         self.transaction(|v| {
+            v.retire()?;
             if v.draft_owner == 0 {
                 f.set(&mut v.h, DRAFT, 0);
             } else {
@@ -1147,11 +1208,11 @@ impl<D: Blocks> Volume<D> {
         let old = self.mutable_file(path)?;
         let (parent, s) = self.parent_name(path)?;
         let free = f.get(&self.h, f.free) as usize;
-        // For large replacements, prepare an unlinked file in free space.
-        // On a very full disk reuse the old file's blocks in journaled batches.
-        let shadow =
-            f.extra(data.len()) > TX - 3 && f.extra(data.len()) + old.is_none() as usize <= free;
-        if shadow {
+        // Never publish more than one batch through a live directory entry.
+        if f.extra(data.len()) > TX - 6 {
+            if f.extra(data.len()) + old.is_none() as usize > free {
+                return Err(FULL);
+            }
             let mut temp = [0; 512];
             f.set(&mut temp, 0, FILE);
             let fresh = self.store(Some((TEMP, temp)), parent, s, data, false)?;
@@ -1174,6 +1235,7 @@ impl<D: Blocks> Volume<D> {
                 Some(pair) => pair,
                 None => v.create(parent, s, FILE)?,
             };
+            v.retire()?;
             v.free_data(&p)?;
             p[f.first..f.name].copy_from_slice(&fresh[f.first..f.name]);
             p[f.text..CRC].copy_from_slice(&fresh[f.text..CRC]);
@@ -1182,14 +1244,71 @@ impl<D: Blocks> Volume<D> {
         })
     }
 
-    // The editor emits old spans in order. Only reuse the old chain if
-    // the largest right shift fits the read-ahead buffer.
-    // Prefer a staged chain, invisible until the final header commit.
+    // Keep a live prefix up to and including the last partially changed
+    // sector. Only the suffix is staged. Link, length, partial sector, point
+    // retirement and release of the old tail are one journal transaction.
+    pub fn replace_tail(
+        &mut self,
+        path: &[u8],
+        prefix: usize,
+        length: usize,
+        mut fill: impl FnMut(&mut Self, &mut [u8]) -> Result<()>,
+    ) -> Result<()> {
+        let f = self.fmt;
+        if prefix <= f.inline || prefix > length {
+            return Err(BAD);
+        }
+        let (id, mut node) = self.mutable_file(path)?.ok_or(MISSING)?;
+        let old = long(&node, f.len) as usize;
+        if prefix > old {
+            return Err(BAD);
+        }
+        let keep = f.extra(prefix);
+        let end = f.inline + keep * f.payload;
+        let tail = length.saturating_sub(end);
+        if tail.div_ceil(f.payload) > f.get(&self.h, f.free) as usize {
+            return Err(FULL);
+        }
+        let mut cur = self.cursor(id, node);
+        cur.chunk(self, prefix - 1)?;
+        let mut block = cur.block;
+        let cut = f.get(&block, 0);
+        fill(
+            self,
+            &mut block[f.word + prefix - cur.start..f.word + length.min(end) - cur.start],
+        )?;
+        let mut pad = f.inline;
+        let mut first = 0;
+        let mut last = cur.block_id;
+        if tail != 0 {
+            let fresh = self.stage_stream(f.inline + tail, |v, out| {
+                out[..pad].fill(0);
+                let result = fill(v, &mut out[pad..]);
+                pad = 0;
+                result
+            })?;
+            first = f.get(&fresh, f.first);
+            last = f.get(&fresh, f.last);
+        }
+        self.transaction(|v| {
+            v.retire()?;
+            if keep < f.extra(old) {
+                v.release(cut, f.get(&node, f.last), f.extra(old) - keep)?
+            }
+            f.set(&mut v.h, STAGING, 0);
+            f.set(&mut block, 0, first);
+            f.set(&mut node, f.last, last);
+            put_long(&mut node, f.len, length as u64);
+            v.stage(cur.block_id, block)?;
+            v.stage(id, node)
+        })
+    }
+
+    // Build an invisible chain, then switch the node in one commit.
     pub fn replace_stream(
         &mut self,
         path: &[u8],
         length: usize,
-        shift: usize,
         mut fill: impl FnMut(&mut Self, &mut [u8]) -> Result<()>,
     ) -> Result<()> {
         let f = self.fmt;
@@ -1201,10 +1320,7 @@ impl<D: Blocks> Volume<D> {
         let old = self.mutable_file(path)?;
         let (parent, s) = self.parent_name(path)?;
         if f.extra(length) + old.is_none() as usize > f.get(&self.h, f.free) as usize {
-            if old.is_none() || shift > EDIT_BYTES || length > self.edit_capacity(path)? {
-                return Err(FULL);
-            }
-            return self.overwrite_stream(path, length, fill);
+            return Err(FULL);
         }
         let fresh = self.stage_stream(length, fill)?;
         self.publish_file(old, parent, s, &fresh)
@@ -1266,91 +1382,52 @@ impl<D: Blocks> Volume<D> {
         result
     }
 
-    // Prefetch EDIT_BYTES of output past each batch before replacing it. This
-    // guarantees that the source cursor has consumed every byte we overwrite.
-    // Each batch is journaled, but the entire in-place operation is not atomic.
-    #[inline(never)]
-    fn overwrite_stream(
-        &mut self,
-        path: &[u8],
-        length: usize,
-        mut fill: impl FnMut(&mut Self, &mut [u8]) -> Result<()>,
-    ) -> Result<()> {
-        const SLOTS: usize = EDIT_BYTES / CHUNK + 1;
-        let mut ahead = Buffer::<_, SLOTS>::filled([0u8; CHUNK])?;
-        let mut dest = self.open_cursor(path)?;
-        let mut read = 0;
-        let mut written = 0;
-        while written < length {
-            while read < length && read - written < CHUNK * SLOTS {
-                let n = CHUNK.min(length - read);
-                fill(self, &mut ahead[read / CHUNK % SLOTS][..n])?;
-                read += n;
-            }
-            let n = CHUNK.min(length - written);
-            let part = &ahead[written / CHUNK % SLOTS][..n];
-            let same = n.min(dest.len.saturating_sub(written));
-            if same != 0 {
-                self.patch_at(&mut dest, written, &part[..same])?;
-            }
-            if n > same {
-                self.append(path, &part[same..])?;
-            }
-            written += n;
-        }
-        if length < dest.len {
-            let f = self.fmt;
-            let mut node = dest.node;
-            self.transaction(|v| {
-                let dropped = f.extra(dest.len) - f.extra(length);
-                if dropped > 0 {
-                    let mut last = dest.block;
-                    let tail = f.get(&last, 0);
-                    f.set(&mut last, 0, 0);
-                    v.stage(dest.block_id, last)?;
-                    v.release(tail, f.get(&node, f.last), dropped)?;
-                    f.set(&mut node, f.last, dest.block_id);
-                }
-                put_long(&mut node, f.len, length as u64);
-                v.stage(dest.node_id, node)
-            })?;
-        }
-        Ok(())
-    }
-
-    // One small same-size edit needs no extra storage and no data beyond its end.
     pub fn patch(&mut self, path: &[u8], offset: usize, bytes: &[u8]) -> Result<()> {
         let mut cursor = self.open_cursor(path)?;
         self.patch_at(&mut cursor, offset, bytes)
     }
 
     fn patch_at(&mut self, cursor: &mut FileCursor, offset: usize, bytes: &[u8]) -> Result<()> {
-        let f = self.fmt;
-        self.writable(cursor.node_id)?;
         if bytes.len() > CHUNK || offset > cursor.len || bytes.len() > cursor.len - offset {
             return Err(BAD);
         }
+        self.patch_many(cursor, core::iter::once((offset, bytes)))
+    }
+
+    pub fn patch_many<'a>(
+        &mut self,
+        cursor: &mut FileCursor,
+        parts: impl Iterator<Item = (usize, &'a [u8])>,
+    ) -> Result<()> {
+        let f = self.fmt;
+        self.writable(cursor.node_id)?;
         self.transaction(|v| {
-            let mut pos = offset;
-            let mut left = bytes;
-            while !left.is_empty() {
-                let n = cursor.chunk(v, pos)?.len().min(left.len());
-                if n == 0 {
+            v.retire()?;
+            for (offset, bytes) in parts {
+                if offset > cursor.len || bytes.len() > cursor.len - offset {
                     return Err(BAD);
                 }
-                let (id, block, at) = if pos < f.inline {
-                    (cursor.node_id, &mut cursor.node, f.text + pos)
-                } else {
-                    (
-                        cursor.block_id,
-                        &mut cursor.block,
-                        f.word + pos - cursor.start,
-                    )
-                };
-                block[at..at + n].copy_from_slice(&left[..n]);
-                v.stage(id, *block)?;
-                pos += n;
-                left = &left[n..];
+                let mut pos = offset;
+                let mut left = bytes;
+                while !left.is_empty() {
+                    let n = cursor.chunk(v, pos)?.len().min(left.len());
+                    if n == 0 {
+                        return Err(BAD);
+                    }
+                    let (id, block, at) = if pos < f.inline {
+                        (cursor.node_id, &mut cursor.node, f.text + pos)
+                    } else {
+                        (
+                            cursor.block_id,
+                            &mut cursor.block,
+                            f.word + pos - cursor.start,
+                        )
+                    };
+                    block[at..at + n].copy_from_slice(&left[..n]);
+                    v.stage(id, *block)?;
+                    pos += n;
+                    left = &left[n..];
+                }
             }
             Ok(())
         })
@@ -1474,6 +1551,12 @@ impl<D: Blocks> Volume<D> {
                     put_long(&mut p, f.len, pos as u64);
                     f.set(&mut p, f.last, cursor);
                 }
+                if id != TEMP && f.get(&p, 0) == FILE && p[f.name] != 0 {
+                    if v.retiring != 0 && pos != end {
+                        return Err(FULL);
+                    }
+                    v.retire()?;
+                }
                 v.stage(id, p)?;
                 file = Some((id, p));
                 Ok(())
@@ -1490,7 +1573,7 @@ impl<D: Blocks> Volume<D> {
 const CHECKPOINTS: usize = 128;
 const STRIDE: usize = 16;
 pub struct FileCursor {
-    node_id: u64,
+    pub(crate) node_id: u64,
     node: Sector,
     block_id: u64,
     block: Sector,

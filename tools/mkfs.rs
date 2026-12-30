@@ -1,5 +1,8 @@
 //! Create an image or install a verified ELF on the launcher's private copy.
 #[allow(dead_code)]
+#[path = "../src/ab.rs"]
+mod ab;
+#[allow(dead_code)]
 #[path = "../boot/elf.rs"]
 mod elf;
 use std::fs::File;
@@ -125,6 +128,109 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut kernel = None;
     // Keep the template self-contained. No dependency on loose build files.
     if let Some(mode) = args.peek().cloned() {
+        if mode == "--usb-live" {
+            args.next();
+            let root = args.next().ok_or("missing Live root")?;
+            let data = args.next().ok_or("missing data image")?;
+            if !std::fs::metadata(&root)?.is_file() || !std::fs::metadata(&data)?.is_file() {
+                return Err("regular Live images only".into());
+            }
+            let mut out = File::options().write(true).create_new(true).open(path)?;
+            let mut seed = std::fs::read(&root)?;
+            let size = seed.len();
+            if size < 181 * 512
+                || size % 512 != 0
+                || size / 512 > u32::MAX as usize
+                || &seed[520..528] != b"RUSTLDR2"
+            {
+                return Err("invalid template".into());
+            }
+            seed.truncate((seed.iter().rposition(|b| *b != 0).unwrap() + 1).next_multiple_of(4096));
+            if seed.len() % 4096 != 0 || seed.len() >= 0x80000000 {
+                return Err("invalid seed size".into());
+            }
+            let mut header = [0u8; 512];
+            header[..8].copy_from_slice(b"RLIVEE01");
+            header[8..12].copy_from_slice(&((seed.len() / 512) as u32).to_le_bytes());
+            header[12..16].copy_from_slice(&((size / 512) as u32).to_le_bytes());
+            header[16..20].copy_from_slice(&fs::crc(&seed).to_le_bytes());
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos();
+            header[24..40].copy_from_slice(&stamp.to_le_bytes());
+            let mut extra = File::open(data)?;
+            let meta = extra.metadata()?;
+            if !meta.is_file() || meta.len() % 512 != 0 {
+                return Err("regular data image only".into());
+            }
+            fs::Volume::mount_read_only(&mut extra)?;
+            extra.rewind()?;
+            header[40..48].copy_from_slice(&(meta.len() / 512).to_le_bytes());
+            // The loader growth fixture intentionally has no user programs.
+            let mut v = fs::Volume::mount_read_only(File::open(root)?)?;
+            if v.metadata(b"/bin/sh").is_ok() {
+                ab::manifest(&mut v, &mut header)?;
+                let version: u32 = std::env::var("RUSTOS_RELEASE")
+                    .unwrap_or_else(|_| "1".into())
+                    .parse()?;
+                header[60..64].copy_from_slice(&version.to_le_bytes());
+            }
+            fs::seal(&mut header);
+            let mut boot = seed[..65536].to_vec();
+            boot[509] = 0x80;
+            out.write_all(&boot)?;
+            out.write_all(&header)?;
+            out.write_all(&seed)?;
+            std::io::copy(&mut extra, &mut out)?;
+            out.sync_all()?;
+            println!(
+                "USB Live seed={} KiB data LBA={}",
+                seed.len() / 1024,
+                129 + seed.len() / 512
+            );
+            return Ok(());
+        }
+        if mode == "--check" || mode == "--get-point" {
+            let image = File::open(&path)?;
+            if !image.metadata()?.is_file() {
+                return Err("regular image only".into());
+            }
+            let mut vol = fs::Volume::mount_read_only(image)?;
+            if mode == "--get-point" {
+                args.next();
+                let key = args
+                    .next()
+                    .ok_or("missing ID")?
+                    .to_string_lossy()
+                    .parse::<u64>()?;
+                let mut out = std::io::stdout().lock();
+                vol.export_point(key, |b| out.write_all(b).map_err(|_| "output"))?;
+                out.flush()?;
+                return Ok(());
+            }
+            println!(
+                "RustFS v{} journal: {} valid banks",
+                vol.version(),
+                if vol.recovered { 1 } else { 2 }
+            );
+            let mut seen = std::collections::HashSet::new();
+            let mut owners = std::collections::HashSet::new();
+            let [entries, temp, points, recycled, lost, generation] =
+                vol.audit(|id| seen.insert(id), |id| owners.insert(id))?;
+            println!("generation={generation} entries={entries} temporary={temp} recovery={points} recycled={recycled} lost={lost}");
+            for index in 0..points {
+                let mut path = [0; 1024];
+                let (key, bytes, n, pin) = vol.point(index as usize, &mut path)?;
+                println!(
+                    "#{key} {:?} {bytes} B pinned={pin}",
+                    String::from_utf8_lossy(&path[..n])
+                );
+            }
+            if vol.recovered {
+                return Err("one invalid journal bank; inspect a copy".into());
+            }
+            return Ok(());
+        }
         if mode == "--put-copy" || mode == "--get" || mode == "--apps-copy" || mode == "--base-copy"
         {
             args.next();
@@ -153,9 +259,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         true,
                     )?;
                 } else {
-                    let apps = ["hello", "count", "copy", "box", "sh", "net","startx","tiles","pixels"];
+                    let apps = [
+                        "hello", "count", "copy", "box", "sh", "net", "startx", "tiles", "pixels",
+                    ];
                     let count = if mode == "--base-copy" { 3 } else { apps.len() };
-                    if mode=="--apps-copy" {put(&mut image,b"/guide.txt",include_bytes!("../sdk/desktop/guide.txt"),false)?;}
+                    if mode == "--apps-copy" {
+                        put(
+                            &mut image,
+                            b"/guide.txt",
+                            include_bytes!("../sdk/desktop/guide.txt"),
+                            false,
+                        )?;
+                    }
                     for name in &apps[..count] {
                         let data = std::fs::read(std::path::Path::new(&arg).join(name))?;
                         put(&mut image, format!("/bin/{name}").as_bytes(), &data, false)?;

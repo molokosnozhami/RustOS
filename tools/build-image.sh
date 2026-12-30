@@ -20,7 +20,7 @@ rustc --edition=2021 -O tools/mkfs.rs -o "$out"/mkfs
 rustc --edition=2021 --target x86_64-unknown-linux-gnu \
     -C linker=ld.lld -C link-arg=-Tboot/loader.ld -C link-arg=-nostdlib \
     -C relocation-model=static -C no-redzone=yes -C panic=abort \
-    -C opt-level=z -C lto=fat -C codegen-units=1 boot/loader.rs -o "$out"/loader.elf
+    -C opt-level=z -C lto=fat -C codegen-units=1 --cfg loader boot/loader.rs -o "$out"/loader.elf
 objcopy -O binary "$out"/loader.elf "$out"/loader.bin
 loader_size=$(stat -c %s "$out"/loader.bin)
 sectors=$(( (loader_size + 511) / 512 ))

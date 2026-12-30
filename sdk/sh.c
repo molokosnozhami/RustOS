@@ -11,10 +11,10 @@ static int history_snapshot(int n) {
 static int show_help(int n, char **v) {
     if (n == 1) {
         print("RustOS sh | help NAME | simple: rescue | F2: EN/RU | Ctrl-R: find\n"
-              "files   pwd cd ls mkdir touch cat cp mv rm rmdir df edit\n"
+              "files   pwd cd ls mkdir touch cat cp mv rm rmdir df edit recover\n"
               "text    echo write append head tail wc grep less count copy\n"
               "network net status/stats/dhcp/static   resolve ping fetch\n"
-              "system  mem ps top disk memtest reboot clear ascii color\n"
+              "system  mem ps top cpu hw usb install disk memtest reboot clear ascii color\n"
               "jobs    jobs fg bg wait kill stop cont sleep | Ctrl-C Ctrl-Z\n"
               "shell   history export unset env sh test if for while exit\n"
               "syntax  ; && || & | < > >> 2> 2>> 2>&1    history off / -c\n");
@@ -26,7 +26,7 @@ static int show_help(int n, char **v) {
         "grep",    "less",   "more",  "edit",   "history", "sh",     "sleep", "echo", "write",
         "append",  "export", "unset", "color",  "count",   "hello",  "jobs",  "fg",   "bg",
         "wait",    "kill",   "clear", "env",    "test",    "simple", "stop",  "cont", "disk",
-        "memtest", "ascii",  "exit",  "reboot", "net","resolve","ping","fetch",0};
+        "memtest", "ascii",  "exit",  "reboot", "net","resolve","ping","fetch","recover","cpu","hw","usb","install",0};
     const char *usage[] = {"[DIR]  change directory",
                            "  current directory",
                            "[DIR]  list entries",
@@ -76,7 +76,8 @@ static int show_help(int n, char **v) {
                            "  mascot",
                            "[STATUS]",
                            "  restart","status | stats | dhcp | static 10.0.2.15/24 10.0.2.2 10.0.2.3",
-                           "NAME","[-c COUNT] [-W MS] HOST","[-o FILE] http://HOST[:PORT]/path"};
+                           "NAME","[-c COUNT] [-W MS] HOST","[-o FILE] http://HOST[:PORT]/path",
+                           "list | view ID [offset] | copy ID NEW | drop ID yes","  CPU slices and ticks","[full] hardware report","ls PATH | check PATH | cat PATH | get PATH NEW | rescan","[plan PORT | apply PORT CODE | cancel | confirm | rollback]"};
     _Static_assert(sizeof names == sizeof usage + sizeof(char *), "usage mismatch");
     for (int i = 0; names[i]; i++)
         if (eq(v[1], names[i])) {
@@ -223,6 +224,7 @@ int app_main(int argc, char **argv, char **env) {
     }
     if (!reserve(0) || tty(0, 1) < 0)
         return 1;
+    print("Shell release " ROS_RELEASE "\n");
     print("RustOS /bin/sh | help | F2 EN/RU | simple: rescue\n");
     int more = 0;
     while (!flow) {

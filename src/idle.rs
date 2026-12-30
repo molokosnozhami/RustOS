@@ -1,4 +1,4 @@
-//! UP interrupt boundary. Network IRQs only latch device causes.
+//! Per-CPU interrupt boundary. Network IRQs only latch device causes.
 //! No allocator, disk, process table, or console on a resumable IRQ path.
 use crate::{inb, outb, Serial, COM1};
 use core::arch::{asm, global_asm};
@@ -68,7 +68,9 @@ impl Context {
 }
 
 unsafe extern "C" {
-    static trap_vectors: [u64; 49];
+    static trap_vectors: [u64; 50];
+    fn ap_wake();
+    fn ap_irq();
     // Requires a valid user frame and its CR3. Returns CR2 with IF clear.
     pub fn enter_user(context: *mut Context) -> u64;
 }
@@ -78,21 +80,34 @@ struct Descriptor {
     limit: u16,
     base: u64,
 }
-static mut IDT: [[u32; 4]; 129] = [[0; 4]; 129];
-static mut TSS: [u8; 104] = [0; 104];
-static mut GDT: [u64; 8] = [
-    0,
-    0x00cf9a000000ffff,
-    0x00cf92000000ffff,
-    0x00af9a000000ffff,
-    0x00cff2000000ffff,
-    0x00affa000000ffff,
-    0,
-    0,
-];
+static mut IDT: [[u32; 4]; 256] = [[0; 4]; 256];
+#[repr(C, align(16))]
+pub struct CpuTables {
+    gdt: [u64; 8],
+    // Outside the GDT limit. traps.S addresses this via GDTR.base + 64.
+    continuation: usize,
+    tss: [u8; 104],
+}
+const _: () = assert!(core::mem::offset_of!(CpuTables, continuation) == 64);
+const TEMPLATE: CpuTables = CpuTables {
+    gdt: [
+        0,
+        0x00cf9a000000ffff,
+        0x00cf92000000ffff,
+        0x00af9a000000ffff,
+        0x00cff2000000ffff,
+        0x00affa000000ffff,
+        0,
+        0,
+    ],
+    continuation: 0,
+    tss: [0; 104],
+};
+static mut BSP: CpuTables = TEMPLATE;
 
 pub const TICK_MS: u64 = 10;
 static TICKS: AtomicU64 = AtomicU64::new(0);
+pub static PS2_BYTES: AtomicU64 = AtomicU64::new(0);
 pub fn now() -> u64 {
     TICKS.load(Relaxed)
 }
@@ -106,6 +121,7 @@ pub enum Input {
     Serial(u8),
     Scan(u8),
     Mouse(u8),
+    PointerLost,
     Overflow,
 }
 struct Queue {
@@ -158,6 +174,16 @@ fn with_queue<T>(f: impl FnOnce(&mut Queue) -> T) -> T {
         }
         result
     }
+}
+pub fn inject(item: Input) {
+    with_queue(|q| q.push(item))
+}
+pub fn mouse_packet(packet: [u8; 4]) {
+    with_queue(|q| {
+        for &b in &packet[..crate::video::packet_bytes()] {
+            q.push(Input::Mouse(b))
+        }
+    })
 }
 pub fn pending() -> bool {
     with_queue(|q| q.count != 0)
@@ -214,6 +240,7 @@ pub fn wait_since(tick: u64, defer_input: bool) -> bool {
         asm!("cli", options(nostack));
         if now() == tick
             && !crate::net::irq_pending()
+            && !crate::smp::pending()
             && (defer_input || (*INPUT.0.get()).count == 0)
         {
             asm!("sti", "hlt", options(nostack));
@@ -225,32 +252,47 @@ pub fn wait_since(tick: u64, defer_input: bool) -> bool {
     }
 }
 
-pub fn init() {
-    unsafe {
-        // Eager FXSAVE covers the complete enabled FP state. No AVX/OSXSAVE,
-        // no user FSGSBASE. Set MP, NE and clear TS/EM.
-        asm!("mov rax, cr0","and rax, -13","or rax, 0x22","mov cr0, rax",
+// Each AP owns this allocation until shutdown. Only the BSP populates the IDT.
+pub unsafe fn install_cpu(cpu: *mut CpuTables, tops: [usize; 3]) {
+    cpu.write(TEMPLATE);
+    // Eager FXSAVE covers the complete enabled FP state. No AVX/OSXSAVE,
+    // no user FSGSBASE. Set MP, NE and clear TS/EM.
+    asm!("mov rax, cr0","and rax, -13","or rax, 0x22","mov cr0, rax",
              "mov rax, cr4","and rax, -327681","or rax, 0x600","mov cr4, rax",
              "fninit",out("rax") _,options(nostack));
-        let tss = addr_of_mut!(TSS).cast::<u8>();
-        for (off, top) in [(4, 0x34000), (36, 0x8e000), (44, 0x39000)] {
-            tss.add(off).cast::<u64>().write_unaligned(top);
-        }
-        // I/O bitmap starts beyond the descriptor limit: deny all Ring 3 I/O.
-        tss.add(102).cast::<u16>().write_unaligned(104);
-        let base = tss as u64;
-        let gdt = addr_of_mut!(GDT).cast::<u64>();
-        gdt.add(6)
-            .write(103 | ((base & 0xffffff) << 16) | (0x89 << 40) | ((base & 0xff000000) << 32));
-        gdt.add(7).write(base >> 32);
-        let gdtr = Descriptor {
-            limit: 63,
-            base: gdt as u64,
-        };
-        asm!("lgdt [{}]","mov ax, 0x30","ltr ax",in(reg)&gdtr,out("ax") _,options(nostack));
+    let tss = addr_of_mut!((*cpu).tss).cast::<u8>();
+    for (off, top) in [4, 36, 44].into_iter().zip(tops) {
+        tss.add(off).cast::<u64>().write_unaligned(top as u64);
+    }
+    // I/O bitmap starts beyond the descriptor limit: deny all Ring 3 I/O.
+    tss.add(102).cast::<u16>().write_unaligned(104);
+    let base = tss as u64;
+    let gdt = addr_of_mut!((*cpu).gdt).cast::<u64>();
+    gdt.add(6)
+        .write(103 | ((base & 0xffffff) << 16) | (0x89 << 40) | ((base & 0xff000000) << 32));
+    gdt.add(7).write(base >> 32);
+    let gdtr = Descriptor {
+        limit: 63,
+        base: gdt as u64,
+    };
+    asm!("lgdt [{}]","mov ax, 0x30","ltr ax",in(reg)&gdtr,out("ax") _,options(nostack));
+    // The AP trampoline used CS=8. Reload CS before taking any IRQ.
+    asm!("push 0x18","lea rax,[rip+2f]","push rax","retfq","2:",out("rax") _);
+    let idtr = Descriptor {
+        limit: 256 * 16 - 1,
+        base: addr_of_mut!(IDT) as u64,
+    };
+    asm!("lidt [{}]",in(reg)&idtr,options(nostack,preserves_flags));
+}
+pub fn init() {
+    unsafe {
         let idt = addr_of_mut!(IDT).cast::<[u32; 4]>();
         for (i, &addr) in trap_vectors.iter().enumerate() {
-            let v = if i == 48 { 128 } else { i };
+            let v = match i {
+                48 => 128,
+                49 => crate::smp::RESCHEDULE as usize,
+                _ => i,
+            };
             let gate = if matches!(v, 3 | 4 | 128) {
                 0xee00
             } else {
@@ -268,11 +310,19 @@ pub fn init() {
                 0,
             ]);
         }
-        let idtr = Descriptor {
-            limit: 129 * 16 - 1,
-            base: idt as u64,
-        };
-        asm!("lidt [{}]",in(reg)&idtr,options(nostack,preserves_flags));
+        // A spurious local APIC interrupt requires only IRET, no EOI.
+        for (vector, addr) in [
+            (255, ap_irq as *const () as usize),
+            (241, ap_wake as *const () as usize),
+        ] {
+            idt.add(vector).write([
+                (0x18 << 16) | (addr as u32 & 0xffff),
+                (addr as u32 & 0xffff0000) | 0x8e00,
+                (addr >> 32) as u32,
+                0,
+            ]);
+        }
+        install_cpu(addr_of_mut!(BSP), [0x34000, 0x8e000, 0x39000]);
         for (port, data) in [
             (0x20, 0x11),
             (0xa0, 0x11),
@@ -297,7 +347,7 @@ pub fn init() {
 }
 
 // Also called immediately after returning from Ring 3, still with IF=0.
-pub unsafe fn irq(vector: u64) {
+pub unsafe fn irq(vector: u64, user: bool) {
     if matches!(vector, 39 | 47) {
         let pic = if vector == 39 { 0x20 } else { 0xa0 };
         outb(pic, 0x0b);
@@ -313,6 +363,7 @@ pub unsafe fn irq(vector: u64) {
     }
     if vector == 32 {
         TICKS.fetch_add(1, Relaxed);
+        crate::smp::tick(user);
     }
     if matches!(vector, 32 | 33 | 36 | 44) {
         // Bounded work. The timer also catches a lost edge or short FIFO.
@@ -327,9 +378,12 @@ pub unsafe fn irq(vector: u64) {
                 break;
             }
             let b = inb(0x60);
+            PS2_BYTES.fetch_add(1, Relaxed);
             if status & 0x20 == 0 {
-                q.push(Input::Scan(b))
-            } else if crate::video::active() {
+                if !crate::usb::KEYBOARD.load(Relaxed) {
+                    q.push(Input::Scan(b))
+                }
+            } else if crate::video::active() && !crate::usb::MOUSE.load(Relaxed) {
                 q.push(Input::Mouse(b))
             }
         }
@@ -374,7 +428,9 @@ pub fn reason(f: &Frame) -> &'static str {
 #[no_mangle]
 extern "C" fn kernel_trap(frame: &Frame, addr: u64) {
     if (32..48).contains(&frame.vector) {
-        unsafe { irq(frame.vector) }
+        unsafe { irq(frame.vector, false) }
+    } else if frame.vector == crate::smp::RESCHEDULE {
+        crate::smp::eoi()
     } else {
         fatal(frame, addr)
     }

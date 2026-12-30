@@ -267,8 +267,9 @@ pub(super) fn info(pid: u32, f: Frame, fs: &mut Fs) -> Sys {
                 t.active as u64,
                 t.handles as u64,
                 t.ticks,
-                t.user,
-                t.idle,
+                // ABI v1 reports fractions of elapsed wall ticks.
+                t.user / crate::smp::count() as u64,
+                t.idle / crate::smp::count() as u64,
                 t.statuses as u64,
             ];
         }
@@ -285,11 +286,11 @@ pub(super) fn info(pid: u32, f: Frame, fs: &mut Fs) -> Sys {
                     p.parent as u64,
                     p.pgid as u64,
                     p.resources.kib as u64,
-                    p.task.ticks * TICK_MS,
+                    p.task.cpu_ticks() * TICK_MS,
                     p.order.next as u64,
                     if p.task.stopped {
                         2
-                    } else if p.task.state == State::Ready {
+                    } else if matches!(p.task.state, State::Ready | State::Running(_)) {
                         0
                     } else {
                         1

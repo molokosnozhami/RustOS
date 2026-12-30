@@ -1,9 +1,9 @@
 //! Line editor backed by an ordered list of spans from the original file
 //! and a logical insertion stream (a private disk draft plus its RAM tail).
 #[cfg(not(test))]
-use crate::fs::{Blocks, FileCursor, Result, Volume, EDIT_BYTES, FULL};
+use crate::fs::{Blocks, FileCursor, Result, Volume, EDIT_BYTES, FULL, SAVED};
 #[cfg(test)]
-use crate::{Blocks, FileCursor, Result, Volume, EDIT_BYTES, FULL};
+use crate::{Blocks, FileCursor, Result, Volume, EDIT_BYTES, FULL, SAVED};
 
 use crate::Buffer;
 pub const PAGE: usize = 8192;
@@ -65,6 +65,9 @@ pub struct Editor<'a> {
     used: usize,
     pub length: usize,
     pub dirty: bool,
+    pub point: u64,
+    pub pending: bool,
+    closed: bool,
     capacity: usize,
     anchor: Position,
 }
@@ -82,6 +85,9 @@ impl<'a> Editor<'a> {
         mut pos: usize,
         out: &mut [u8],
     ) -> Result<usize> {
+        if self.closed {
+            return Err(SAVED);
+        }
         let n = self.length.checked_sub(pos).ok_or("offset")?.min(out.len());
         self.fill(v, &mut pos, &mut out[..n])?;
         Ok(n)
@@ -102,6 +108,9 @@ impl<'a> Editor<'a> {
             used: 0,
             length,
             dirty: false,
+            point: 0,
+            pending: false,
+            closed: false,
             capacity,
             anchor: FIRST,
         })
@@ -112,7 +121,64 @@ impl<'a> Editor<'a> {
     }
 
     pub fn discard<D: Blocks>(self, v: &mut Volume<D>) -> Result<()> {
+        self.abandon(v)?;
         v.discard_draft()
+    }
+
+    pub fn abandon<D: Blocks>(&self, v: &mut Volume<D>) -> Result<()> {
+        v.discard_point(self.point)
+    }
+
+    pub fn snapshot<D: Blocks>(&mut self, v: &mut Volume<D>, path: &[u8]) -> Result<u64> {
+        if self.closed {
+            return Err(SAVED);
+        }
+        if !self.pending {
+            return Ok(self.point);
+        }
+        let pin = self.source.len > PAGE && self.pieces[..self.count].iter().any(|s| !s.inserted);
+        let source = if pin {
+            (self.source.node_id, self.source.len)
+        } else {
+            (0, 0)
+        };
+        let body = self.pieces[..self.count]
+            .iter()
+            .map(|s| 16 + if !pin || s.inserted { s.len } else { 0 })
+            .sum();
+        let (mut index, mut at, mut offset) = (0, 0, 0);
+        self.point = v.capture(self.point, path, source, self.length, body, |v, mut out| {
+            while !out.is_empty() {
+                let p = self.pieces[index];
+                let literal = !pin || p.inserted;
+                if at < 16 {
+                    let mut pair = [0; 16];
+                    pair[..8]
+                        .copy_from_slice(&if literal { usize::MAX } else { p.start }.to_le_bytes());
+                    pair[8..].copy_from_slice(&p.len.to_le_bytes());
+                    let n = (16 - at).min(out.len());
+                    out[..n].copy_from_slice(&pair[at..at + n]);
+                    out = &mut out[n..];
+                    at += n;
+                }
+                if at >= 16 && literal {
+                    let n = out.len().min(p.len - (at - 16));
+                    self.fill(v, &mut offset, &mut out[..n])?;
+                    at += n;
+                    out = &mut out[n..];
+                }
+                if at >= 16 && (!literal || at - 16 == p.len) {
+                    if !literal {
+                        offset += p.len;
+                    }
+                    index += 1;
+                    at = 0;
+                }
+            }
+            Ok(())
+        })?;
+        self.pending = false;
+        Ok(self.point)
     }
 
     fn locate(&self, mut pos: usize) -> (usize, usize) {
@@ -126,6 +192,9 @@ impl<'a> Editor<'a> {
     }
 
     fn chunk<D: Blocks>(&mut self, v: &mut Volume<D>, pos: usize) -> Result<&[u8]> {
+        if self.closed {
+            return Err(SAVED);
+        }
         let (i, skip) = self.locate(pos);
         if i == self.count {
             return Err("unexpected end of file");
@@ -441,6 +510,9 @@ impl<'a> Editor<'a> {
         data: &[u8],
         newline: bool,
     ) -> Result<()> {
+        if self.closed {
+            return Err(SAVED);
+        }
         if end > self.length || start > end {
             return Err("range");
         }
@@ -502,6 +574,7 @@ impl<'a> Editor<'a> {
             self.anchor = FIRST;
         }
         self.dirty = true;
+        self.pending = true;
         Ok(())
     }
 
@@ -544,59 +617,71 @@ impl<'a> Editor<'a> {
                 return v.write(path, &self.added[s.start..s.start + s.len]);
             }
             if !s.inserted && s.start == 0 && s.len == self.source.len {
-                return Ok(());
+                return v.discard_point(self.point);
             }
         }
         if let [a, b] = spans {
-            if self.draft.is_none() && !a.inserted && a.len == self.source.len && b.inserted {
+            if self.draft.is_none()
+                && !a.inserted
+                && a.len == self.source.len
+                && b.inserted
+                && b.len <= PAGE
+            {
                 return v.append(path, &self.added[b.start..b.start + b.len]);
             }
         }
-        // If a single replacement doesn't move the suffix, only journal the
-        // affected sectors. This also works when the volume is completely full.
-        if self.length == self.source.len {
-            let mut offset = 0;
-            let mut patch = None;
-            let mut aligned = true;
-            for p in spans {
-                if p.inserted {
-                    if patch.is_some() || p.len > PAGE {
-                        aligned = false;
-                        break;
-                    }
-                    patch = Some((offset, *p));
-                } else if p.start != offset {
-                    aligned = false;
-                    break;
+        // Multiple aligned edits may be far apart. Use one journal transaction
+        // and a fresh cursor: rollback must not poison the editor's cached data.
+        if self.length == self.source.len && self.draft.is_none() {
+            let mut off = 0;
+            let aligned = spans.iter().all(|p| {
+                let valid = p.inserted || p.start == off;
+                off += p.len;
+                valid
+            });
+            if aligned {
+                let mut cursor = v.open_cursor(path)?;
+                let mut pos = 0;
+                let parts = spans.iter().filter_map(|p| {
+                    let at = pos;
+                    pos += p.len;
+                    p.inserted
+                        .then(|| (at, &self.added[p.start..p.start + p.len]))
+                });
+                match v.patch_many(&mut cursor, parts) {
+                    Err("transaction overflow") => (),
+                    result => return result,
                 }
-                offset += p.len;
-            }
-            if let Some((pos, p)) = patch.filter(|_| aligned) {
-                let mut buf = Buffer::<u8, PAGE>::filled(0)?;
-                let mut at = pos;
-                self.fill(v, &mut at, &mut buf[..p.len])?;
-                return v.patch(path, pos, &buf[..p.len]);
             }
         }
-        let mut shift = 0;
-        let mut pos: usize = 0;
-        for p in spans {
-            if !p.inserted {
-                shift = shift.max(pos.saturating_sub(p.start));
-            }
-            pos += p.len;
+        if let Some(p) = spans
+            .first()
+            .filter(|p| !p.inserted && p.start == 0 && p.len >= 512)
+        {
+            let mut offset = p.len;
+            return v.replace_tail(path, p.len, self.length, |vol, out| {
+                self.fill(vol, &mut offset, out)
+            });
         }
         let mut offset = 0;
-        v.replace_stream(path, self.length, shift, |vol, out| {
+        v.replace_stream(path, self.length, |vol, out| {
             self.fill(vol, &mut offset, out)
         })
     }
 
     pub fn save<D: Blocks>(&mut self, v: &mut Volume<D>, path: &[u8]) -> Result<()> {
+        if self.closed {
+            return Err(SAVED);
+        }
         self.drop_unused_draft(v)?;
-        self.save_changes(v, path)?;
-        let source = v.open_cursor(path)?;
-        v.discard_draft()?;
+        v.publishing(self.point, |v| self.save_changes(v, path))?;
+        self.point = 0;
+        self.dirty = false;
+        self.pending = false;
+        self.closed = true;
+        let source = v.open_cursor(path).map_err(|_| SAVED)?;
+        v.discard_draft().map_err(|_| SAVED)?;
+        self.closed = false;
         self.draft = None;
         self.padding = 0;
         self.source = source;

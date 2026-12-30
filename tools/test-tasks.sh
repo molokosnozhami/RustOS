@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real CPL3 execution on disposable, single-CPU BIOS guests.
+# Real CPL3 execution on disposable BIOS guests (one CPU by default).
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 source tools/guest.sh
@@ -238,7 +238,7 @@ test_bus(){
     for ((i=0;i<96;i++)); do start event; events+=("$id"); done
     for ((i=0;i<40;i++)); do start spin; spins+=("$id"); done
     for ((i=0;i<4;i++)); do command_line 'top -1' 'tasks 136'; done
-    [[ $response =~ $id[[:space:]]+1[[:space:]]+ready[[:space:]]+spin ]] || fail 'top truncated'
+    [[ $response =~ $id[[:space:]]+1[[:space:]]+(ready|run)[[:space:]]+spin ]] || fail 'top truncated'
     command_line ps spin
     for i in "${spins[@]}"; do
         row "$i"

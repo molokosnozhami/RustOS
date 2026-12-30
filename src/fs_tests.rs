@@ -3,6 +3,37 @@ use std::collections::BTreeMap;
 
 #[path = "editor.rs"]
 mod editor;
+#[path = "fs_recovery_tests.rs"]
+mod recovery_tests;
+
+#[test]
+fn interrupted_full_stream_never_mixes_versions() {
+    let mut v = sized(90);
+    let old = vec![b'a'; 40000];
+    let new = vec![b'b'; 40000];
+    v.write(b"doc", &old).unwrap();
+    v.checkpoint().unwrap();
+    for cut in 0..55 {
+        let mut t = Volume::mount(v.disk.clone()).unwrap();
+        t.disk.fail_after = Some(t.disk.writes + cut);
+        let result = t.replace_stream(b"doc", new.len(), |_, out| {
+            out.fill(b'b');
+            Ok(())
+        });
+        t.disk.fail_after = None;
+        let mut reboot = Volume::mount(t.disk).unwrap();
+        let got = contents(&mut reboot, b"doc");
+        assert!(
+            got == old || got == new,
+            "cut {cut}: {} new bytes in {} bytes",
+            got.iter().filter(|&&b| b == b'b').count(),
+            got.len()
+        );
+        if result.is_ok() {
+            assert_eq!(got, new);
+        }
+    }
+}
 
 #[test]
 fn independent_gui_drafts_and_recovery() {
@@ -373,7 +404,7 @@ fn aborted_stream_releases_staging_and_keeps_original() {
     v.write(b"doc", b"before\n").unwrap();
     let before = v.space().unwrap();
     let mut chunks = 0;
-    let result = v.replace_stream(b"doc", CHUNK * 4, 0, |_, part| {
+    let result = v.replace_stream(b"doc", CHUNK * 4, |_, part| {
         if chunks == 2 {
             return Err("interrupted read");
         }
@@ -430,12 +461,14 @@ fn distant_page_edits_use_local_reads() {
 }
 
 #[test]
-fn streamed_insert_to_last_byte_then_shrink_in_place() {
+fn streamed_insert_refuses_full_then_retries() {
     for base in [START, (1 << 32) + 77] {
-        let mut v = sized(base + 800 - START);
+        let mut v = sized(base + 1800 - START);
         let f = v.fmt;
         f.set(&mut v.h, f.high, base);
-        f.set(&mut v.h, f.free, 800);
+        f.set(&mut v.h, f.free, 1800);
+        v.write(b"reserve", &vec![0; f.inline + 999 * f.payload])
+            .unwrap();
         let capacity = v.edit_capacity(b"doc").unwrap();
         let mut text = Vec::new();
         for i in 0..40000 {
@@ -451,9 +484,12 @@ fn streamed_insert_to_last_byte_then_shrink_in_place() {
             text.splice(..0, line.into_iter().chain([b'\n']));
         }
         assert_eq!(doc.change(&mut v, b"append", 0, b"x"), Err(FULL));
+        assert_eq!(doc.save(&mut v, b"doc"), Err(FULL));
+        assert_eq!(contents(&mut v, b"doc"), text[editor::PENDING..]);
+        v.remove(b"reserve", false).unwrap();
         doc.save(&mut v, b"doc").unwrap();
         let mut v = Volume::mount(v.disk).unwrap();
-        assert_eq!(v.space().unwrap().1, 0);
+        assert_eq!(v.space().unwrap().1, 1000);
         assert_eq!(contents(&mut v, b"doc"), text);
         for _ in 0..editor::PENDING / 512 {
             doc.change(&mut v, b":d", 1, &[]).unwrap();
@@ -464,9 +500,9 @@ fn streamed_insert_to_last_byte_then_shrink_in_place() {
         doc.save(&mut v, b"doc").unwrap();
         let mut v = Volume::mount(v.disk).unwrap();
         assert_eq!(contents(&mut v, b"doc"), text);
-        assert_eq!(v.space().unwrap().1, 799 - f.extra(text.len()) as u64);
+        assert_eq!(v.space().unwrap().1, 1799 - f.extra(text.len()) as u64);
         v.remove(b"doc", false).unwrap();
-        assert_eq!(v.space().unwrap().1, 800);
+        assert_eq!(v.space().unwrap().1, 1800);
     }
 }
 
@@ -478,7 +514,12 @@ fn large_image_fixture() {
     use std::io::{BufWriter, Seek, SeekFrom, Write};
     let mut image = std::fs::File::create_new("wide-test.img").unwrap();
     let base = (1u64 << 32) + 4096;
-    let sectors = base + (1 << 22);
+    let sectors = base
+        + if std::env::var_os("RUSTOS_NEAR_FULL").is_some() {
+            WIDE.extra(513usize << 20) as u64 + 2300
+        } else {
+            1 << 22
+        };
     image.set_len(sectors * 512).unwrap();
     let mut v = sized(sectors - START);
     let f = v.fmt;
@@ -524,6 +565,8 @@ struct SimDisk {
     blocks: BTreeMap<u64, Sector>,
     reads: usize,
     fail_after: Option<usize>,
+    fail_reads_at: Option<usize>,
+    flushes: usize,
     writes: usize,
 }
 
@@ -540,6 +583,9 @@ impl SimDisk {
 impl Blocks for SimDisk {
     fn read(&mut self, lba: u64, out: &mut Sector) -> Result<()> {
         self.reads += 1;
+        if self.fail_reads_at == Some(self.writes) {
+            return Err("read failed");
+        }
         assert!((VOLUME..LBA48_SECTORS).contains(&lba));
         *out = self.blocks.get(&lba).copied().unwrap_or([0; 512]);
         Ok(())
@@ -556,6 +602,7 @@ impl Blocks for SimDisk {
         Ok(())
     }
     fn flush(&mut self) -> Result<()> {
+        self.flushes += 1;
         self.step()
     }
 }
@@ -854,11 +901,21 @@ fn full_disk_rewrite_shrink_append_and_delete() {
         assert_eq!(v.append(b"file", b"!"), Err(FULL));
         assert_eq!(v.write(b"file", &vec![0; capacity + 1]), Err(FULL));
         assert_eq!(contents(&mut v, b"file"), expected);
-        expected.fill(99);
-        v.write(b"file", &expected).unwrap();
+        if count > 19 {
+            assert_eq!(v.write(b"file", &vec![99; capacity]), Err(FULL));
+            assert_eq!(contents(&mut v, b"file"), expected);
+        } else {
+            expected.fill(99);
+            v.write(b"file", &expected).unwrap();
+        }
         let mut v = Volume::mount(v.disk).unwrap();
         assert_eq!(contents(&mut v, b"file"), expected);
         for n in [capacity - 1, capacity / 2, 1, 0] {
+            if COMPACT.extra(n) > TX - 6 {
+                assert_eq!(v.write(b"file", &expected[..n]), Err(FULL));
+                assert_eq!(contents(&mut v, b"file"), expected);
+                continue;
+            }
             v.write(b"file", &expected[..n]).unwrap();
             assert_eq!(contents(&mut v, b"file"), expected[..n]);
             for chunk in expected[n..].chunks(483) {

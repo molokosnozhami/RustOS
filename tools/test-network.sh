@@ -100,7 +100,8 @@ for bus in "${buses[@]}"; do
     command_line 'mem -v' 'tasks=2'
     edit_line 'edit draft'
     edit_line 'in editor'
-    sleep 6
+    expect 'on disk, original unchanged' '>'
+    sleep 1
     edit_line ':mem' 'Free frames:'
     command_line ':wq' 'saved'
     command_line 'wait'

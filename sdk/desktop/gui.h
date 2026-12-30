@@ -196,9 +196,9 @@ static inline int copystr(char *d, const char *s, int cap) {
     d[i] = 0;
     return !s[i];
 }
-enum { FILES, EDIT, TERM, TASKS, SETTINGS, WEB, DEMO, HANG };
+enum { FILES, EDIT, TERM, TASKS, SETTINGS, WEB, DEMO, HANG, RECOVER };
 static const char *const names[] = {"Файлы",     "Редактор", "Терминал", "Процессы",
-                                    "Настройки", "HTTP",     "Пиксели",  "Стресс"};
+                                    "Настройки", "HTTP",     "Пиксели",  "Стресс", "Восстановление"};
 static inline void icon(int x, int y, int type, U c) {
     switch (type) {
     case FILES:

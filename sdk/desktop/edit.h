@@ -2,6 +2,21 @@
 // offsets. The working set in this process is independent of file size.
 static int64_t cursor, anchor, length, view, cache = -1, after_page;
 static int cached, modified;
+static uint64_t first_edit, due, point;
+static void checkpoint(void) {
+    if (!due || (uint64_t)time_ms() < due)
+        return;
+    long id = gui(35, 0, 0, 0, 0);
+    if (id < 0) {
+        result(id);
+        first_edit = time_ms();
+        due = first_edit + 5000;
+        return;
+    }
+    point = id;
+    due = 0;
+    status("Точка на диске. Оригинал не изменён");
+}
 static char page[8192], findstr[512];
 static int64_t cells[56][128];
 static int rows, cols;
@@ -79,16 +94,29 @@ static void change(const char *b, int n) {
     length = r;
     cache = -1;
     modified = 1;
+    uint64_t now = time_ms();
+    if (!due)
+        first_edit = now;
+    due = now + 5000;
+    if (due > first_edit + 30000)
+        due = first_edit + 30000;
     if (view > cursor)
         view = cursor;
 }
 static int save_doc(void) {
     int r = gui(33, 0, 0, 0, 0);
+    if (r == -EREOPEN) {
+        modified = 0;
+        due = point = 0;
+        status("Записано. Закройте и откройте файл");
+        return 0;
+    }
     if (r < 0) {
         result(r);
         return 0;
     }
     modified = 0;
+    due = point = 0;
     status("Сохранено");
     return 1;
 }
@@ -194,7 +222,9 @@ static void edit_draw(void) {
     after_page = pos;
     if (length > 0 && pos <= length + 1 && (view || pos < length))
         scroll(view * 10000 / length, max(1, (pos - view) * 10000 / length), 10000, 4, H - 36);
-    foot("Ctrl+S  Сохранить    Ctrl+F  Поиск");
+    foot(!modified ? "Ctrl+S  Сохранить    Ctrl+F  Поиск"
+         : due     ? (point ? "Есть правки после точки" : "Нет точки восстановления")
+                   : "Точка на диске   Ctrl+S сохранить");
     if (!*message && W > 365) {
         int k = num(W - 100, H - 22, length, t.dim);
         txt(k, H - 22, " B", t.dim);

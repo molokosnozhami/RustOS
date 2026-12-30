@@ -51,7 +51,7 @@ fn quit(c: &mut Console) -> bool {
     }
 }
 fn kernel_ticks(s: &Snapshot) -> u64 {
-    s.ticks.saturating_sub(s.idle + s.user)
+    (s.ticks * crate::smp::count() as u64).saturating_sub(s.idle + s.user)
 }
 fn ps(c: &mut Console) {
     let s = tasks::snapshot();
@@ -91,6 +91,7 @@ fn top(c: &mut Console, once: bool, mut volume: Option<&mut Volume<Disk>>) {
         let s = tasks::sample();
         let delta = (s.ticks - prev.ticks).max(1);
         let pct = |t: u64| t * 100 / delta;
+        let overall = |t| pct(t) / crate::smp::count() as u64;
         let mem = memory::stats();
         if !once {
             c.clear();
@@ -99,9 +100,9 @@ fn top(c: &mut Console, once: bool, mut volume: Option<&mut Volume<Disk>>) {
             c,
             "+ RustOS | {} ms | user {}% kernel {}% idle {}% | q quits",
             delta * TICK_MS,
-            pct(s.user - prev.user),
-            pct(kernel_ticks(&s).saturating_sub(kernel_ticks(&prev))),
-            pct(s.idle - prev.idle)
+            overall(s.user - prev.user),
+            overall(kernel_ticks(&s).saturating_sub(kernel_ticks(&prev))),
+            overall(s.idle - prev.idle)
         );
         let _ = writeln!(
             c,

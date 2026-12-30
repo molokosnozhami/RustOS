@@ -202,6 +202,44 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
     if owner() == 0 {
         return Err(ENODEV);
     }
+    if op == 41 && pid == owner() && pid == c.root && crate::live::mode() != 0 {
+        use core::fmt::Write;
+        struct Report {
+            data: [u8; 2048],
+            used: usize,
+        }
+        impl Write for Report {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                let count = s.len().min(self.data.len() - 1 - self.used);
+                self.data[self.used..self.used + count].copy_from_slice(&s.as_bytes()[..count]);
+                self.used += count;
+                Ok(())
+            }
+        }
+        let mut report = Report {
+            data: [0; 2048],
+            used: 0,
+        };
+        if arg < report.data.len() as u64 {
+            return Err(EINVAL);
+        }
+        let mut args = [0; 32];
+        let line = args.get_mut(..id as usize).ok_or(EINVAL)?;
+        input(pid, p, line)?;
+        output(pid, f.r10, &report.data)?;
+        if let Err(e) = crate::install::command(&mut report, Some(fs), line, false) {
+            let _ = writeln!(report, "error: {e}");
+        }
+        output(pid, f.r10, &report.data[..=report.used])?;
+        return Ok(0);
+    }
+    if op == 40 && pid == owner() {
+        return match fs.point(0, &mut [0; 1024]) {
+            Ok(_) => Ok(1),
+            Err(crate::fs::MISSING) => Ok(0),
+            Err(e) => Err(errno(e)),
+        };
+    }
     if op == 26 {
         if !with(|s| {
             s.procs[pid].parent == owner()
@@ -248,6 +286,65 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
             output(pid, arg, &out)?;
             return Ok(count as u64);
         }
+        if (40..=43).contains(&op) {
+            let mut buf = [0; 1056];
+            if op == 40 {
+                if n != buf.len() {
+                    return Err(EINVAL);
+                }
+                let (key, length, _, pinned) =
+                    fs.point(id as usize, &mut buf[24..1048]).map_err(errno)?;
+                buf[..8].copy_from_slice(&key.to_le_bytes());
+                buf[8..16].copy_from_slice(&length.to_le_bytes());
+                buf[16] = pinned as u8;
+                output(pid, p, &buf)?;
+                return Ok(0);
+            }
+            if arg == 0 {
+                return Err(EINVAL);
+            }
+            if op == 41 {
+                let b = buf.get_mut(..n).ok_or(EINVAL)?;
+                let mut offset = [0; 8];
+                if n < 8 {
+                    return Err(EINVAL);
+                }
+                input(pid, p, &mut offset)?;
+                let used = fs
+                    .preview(arg, usize::from_le_bytes(offset), b)
+                    .map_err(errno)?;
+                output(pid, p, &b[..used])?;
+                return Ok(used as u64);
+            }
+            if with(|s| {
+                let mut busy = false;
+                s.procs.visit_mut(|pr| {
+                    busy |= pr
+                        .resources
+                        .app
+                        .as_ref()
+                        .and_then(|a| a.doc.as_ref())
+                        .is_some_and(|d| d.edit.point == arg)
+                });
+                busy
+            }) {
+                return Err(EBUSY);
+            }
+            if op == 42 {
+                let name = buf.get_mut(..n).ok_or(EINVAL)?;
+                input(pid, p, name)?;
+                if !name.starts_with(b"/") {
+                    return Err(EINVAL);
+                }
+                fs.restore(arg, name).map_err(errno)?;
+            } else {
+                if id != 1 {
+                    return Err(EINVAL);
+                }
+                fs.discard_point(arg).map_err(errno)?;
+            }
+            return Ok(0);
+        }
         if op >= 30 {
             return document(pid, f, fs);
         }
@@ -262,6 +359,7 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
             Some(idle::Input::Scan(b)) => 512 + b as u64,
             Some(idle::Input::Mouse(b)) => 768 + b as u64,
             Some(idle::Input::Overflow) => 1024,
+            Some(idle::Input::PointerLost) => 1025,
             None => 0,
         }),
         2 | 5 => {
@@ -274,6 +372,10 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
                 (f.r10, m.w, 0)
             } else {
                 let (src, w, h) = with(|s| {
+                    // This is a different process's buffer. Reclaim its CPU
+                    // before copying; no scheduling point until the last row.
+                    window(s, id)?;
+                    s.sync_user(id);
                     let a = window(s, id)?;
                     Ok::<_, u64>((a.ptr, a.w, a.h))
                 })?;
@@ -287,6 +389,34 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
                     m.w as u32,
                     m.h as u32,
                 )?;
+            }
+            // The BSP validates and copies user rows. Workers see only a
+            // bounded kernel buffer and write disjoint rows of the aperture.
+            if op == 2 && h >= 32 && crate::smp::count() > 1 {
+                if let Ok(mut rows) = Buffer::<u32, { 32 * 1024 }>::filled(0) {
+                    for first in (0..h).step_by(32) {
+                        let lines = 32.min(h - first);
+                        for j in 0..lines {
+                            let bytes = unsafe {
+                                core::slice::from_raw_parts_mut(
+                                    rows[j * w..].as_mut_ptr().cast::<u8>(),
+                                    w * 4,
+                                )
+                            };
+                            let read = source
+                                .checked_add((4 * ((first + j + y) * stride + x)) as u64)
+                                .ok_or(EFAULT)?;
+                            input(pid, read, bytes)?;
+                        }
+                        let src = &rows[..lines * w];
+                        crate::smp::parallel(lines, |lane, n| {
+                            for j in (lane..lines).step_by(n) {
+                                m.row(x, y + first + j, &src[j * w..(j + 1) * w])
+                            }
+                        })
+                    }
+                    return Ok(0);
+                }
             }
             let mut buf = [0u32; 1024];
             for i in 0..h {
@@ -686,10 +816,21 @@ fn document(pid: u32, f: Frame, fs: &mut Fs) -> Sys {
                 return Err(EBUSY);
             }
             doc.edit.save(fs, path).map_err(errno)?;
-            doc.id = fs.metadata(path).map_err(errno)?.0;
+            // All saves of existing files switch their contents in place;
+            // this lease stays valid even if reopening the cursor fails.
             Ok(0)
         }
         34 => Ok(doc.edit.spilled() as u64),
+        35 => {
+            let at = idle::now();
+            let key = doc.edit.snapshot(fs, &doc.path[..doc.len]).map_err(errno)?;
+            crate::smp::checkpoint(key, (idle::now() - at) * TICK_MS);
+            Ok(key)
+        }
+        36 => {
+            doc.edit.abandon(fs).map_err(errno)?;
+            Ok(0)
+        }
         _ => Err(ENOSYS),
     })();
     fs.draft_owner = 0;

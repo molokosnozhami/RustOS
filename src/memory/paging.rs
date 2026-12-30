@@ -250,6 +250,8 @@ impl State {
             });
         }
         match addr {
+            0x9000 => Some(0), // AP startup trampoline, read-only after bootstrap
+            0xa000 => Some(self.nx | WRITE),
             // The disk driver compares LBA 1 with the BIOS copy of stage 2.
             0x4000 | 0x5000 | 0x6000 | 0x7000 | 0x10000 => Some(self.nx),
             // TSS.RSP0 and IST2 reuse low memory after the loader exits.
@@ -524,6 +526,9 @@ impl Space {
             }
         }
         s.drop_table(t);
+    }
+    pub(crate) fn root(&self) -> Phys {
+        self.root
     }
     // Kernel stack, code and metadata are shared supervisor pages in slot 0.
     // A closure cannot return an address-space guard or leave CR3 switched.

@@ -109,6 +109,9 @@ fn errno(e: &str) -> u64 {
     match e {
         crate::fs::MISSING => ENOENT,
         crate::fs::FULL => ENOSPC,
+        crate::fs::UNCERTAIN => EUNCONFIRMED,
+        crate::fs::SAVED => EREOPEN,
+        crate::fs::PINNED => EBUSY,
         "already exists" => EEXIST,
         "out of memory" => ENOMEM,
         "protected boot file" => EACCES,
@@ -365,7 +368,7 @@ fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys {
                     }
                 }
                 c.editing = Some(fs.destination(path).map_err(errno)?);
-            } else if with(|s| s.external != 1) {
+            } else if !matches!(&*line, b"cpu" | b"hw" | b"hw full") && with(|s| s.external != 1) {
                 return Err(EBUSY);
             }
             let result = c.maintenance(fs, line);
@@ -493,6 +496,7 @@ pub fn run(fs: &mut Fs, c: &mut Console, line: &[u8]) -> Result<(u32, u8)> {
     c.give(pid, true);
     let mut code = None;
     while with(|s| s.external != 0) {
+        crate::usb::poll();
         if crate::net::poll() {
             with(Scheduler::notify_io);
         }

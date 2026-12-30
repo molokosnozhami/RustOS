@@ -34,7 +34,7 @@ static const char *tools[] = {
 static const char *locals[] = {"cd",   "export",  "unset",  "history", "jobs",     "fg",
                                "bg",   "stop",    "cont",   "wait",    "kill",     "help",
                                "exit", "simple",  "color",  "break",   "continue", "edit",
-                               "disk", "memtest", "reboot", 0};
+                               "disk", "memtest", "reboot", "recover", "cpu", "hw", "usb","install", 0};
 static int inwords(const char *s, const char **arr) {
     for (int i = 0; arr[i]; i++)
         if (eq(s, arr[i]))
@@ -106,7 +106,7 @@ static int local(int n, char **v) {
         color = n < 2 || !eq(v[1], "off");
         return assign("NO_COLOR", color ? "" : "1", 1);
     }
-    if (eq(cmd, "edit") || eq(cmd, "disk") || eq(cmd, "memtest") || eq(cmd, "reboot")) {
+    if (eq(cmd,"install") || eq(cmd,"hw") || eq(cmd,"usb") || eq(cmd, "recover") || eq(cmd, "cpu") || eq(cmd, "edit") || eq(cmd, "disk") || eq(cmd, "memtest") || eq(cmd, "reboot")) {
         if (!interactive || tty(0, 0) != 1 || tty(1, 0) != 1 || tty(2, 0) != 1)
             return fail("interactive console only\n");
         char line[512];
@@ -114,6 +114,9 @@ static int local(int n, char **v) {
             return 1;
         if (n > 1 && !join(line, sizeof line, line, v[1]))
             return fail("path too long\n");
+        if (eq(cmd,"install") || eq(cmd,"recover") || eq(cmd,"usb") || eq(cmd,"hw"))
+            for(int i=2;i<n;i++)
+                if(!join(line,sizeof line,line," ") || !join(line,sizeof line,line,v[i])) return fail("command too long\n");
         int r = call(SYS_MAINT, (uintptr_t)line, len(line), 0, 0, 0);
         return r < 0 ? report(cmd, r) : 0;
     }

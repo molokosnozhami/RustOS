@@ -1,4 +1,4 @@
-//! Single CPU, one supervisor continuation, one user thread per process.
+//! BSP scheduler, one supervisor continuation, one user thread per process.
 //! The kernel never schedules from an IRQ handler. User IRQs unwind to the
 //! dispatcher and the next runnable task is chosen on the supervisor stack.
 use crate::fs::{FileCursor, Result, Volume};
@@ -8,6 +8,7 @@ use crate::memory::{
     paging::{Access, Space, Virt, BASE},
     PAGE,
 };
+use crate::smp;
 use crate::storage::Disk;
 use core::{
     arch::global_asm,
@@ -46,6 +47,7 @@ struct Resources {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Ready,
+    Running(u8),
     Sleep(u64),
     Wait(u32),
     Event,
@@ -65,6 +67,15 @@ struct Task {
     ticks: u64,
     wake_late: u64,
     wakeups: u64,
+}
+impl Task {
+    fn cpu_ticks(&self) -> u64 {
+        self.ticks
+            + match self.state {
+                State::Running(lane) => smp::unclaimed_ticks(lane),
+                _ => 0,
+            }
+    }
 }
 struct Process {
     order: Links,
@@ -151,6 +162,7 @@ impl Process {
             } else {
                 match self.task.state {
                     State::Ready => "ready",
+                    State::Running(_) => "run",
                     State::Sleep(_) => "sleep",
                     State::Wait(_) => "wait",
                     State::Event => "event",
@@ -159,7 +171,7 @@ impl Process {
                     State::Park => "io",
                 }
             },
-            ticks: self.task.ticks,
+            ticks: self.task.cpu_ticks(),
             interval: self.task.interval,
             progress: self.task.ctx.regs.r12,
             late: self.task.wake_late * TICK_MS,
@@ -312,7 +324,7 @@ impl Scheduler {
             State::Park => self.parked.push(&mut self.procs, pid),
             State::Request => self.requests.push(&mut self.procs, pid),
             State::File => self.files.push(&mut self.procs, pid),
-            State::Wait(_) | State::Event => (),
+            State::Wait(_) | State::Event | State::Running(_) => (),
         }
     }
     // Retry blocked I/O only on progress (including closing the last end).
@@ -365,7 +377,8 @@ impl Scheduler {
         Ok(pid)
     }
     fn finish(&mut self, pid: u32, code: u8) {
-        // enter_user and with_active have already restored both stack and CR3.
+        // Never free a page table still installed on another CPU.
+        self.revoke(pid);
         self.unlink(pid);
         let p = &self.procs[pid];
         let status = Exit {
@@ -475,6 +488,7 @@ impl Scheduler {
         match sig {
             Signal::Kill => self.finish(pid, 137),
             Signal::Term => {
+                self.revoke(pid);
                 self.unlink(pid);
                 // Disarm a pending child wait before queueing termination.
                 // A concurrent child exit must not enqueue the parent twice.
@@ -486,6 +500,7 @@ impl Scheduler {
             Signal::Stop => {
                 self.unlink(pid);
                 self.procs[pid].task.stopped = true;
+                self.sync_user(pid);
             }
             Signal::Continue => {
                 if p.task.stopped {
@@ -499,7 +514,8 @@ impl Scheduler {
                     t.ctx.regs.rax = 0;
                     t.state = State::Ready;
                     self.enqueue(pid);
-                } else if p.program == 3 && p.task.state == State::Ready {
+                } else if p.program == 3 && matches!(p.task.state, State::Ready | State::Running(_))
+                {
                     self.procs[pid].task.event_pending = true;
                 } else {
                     return Err("not waiting for event");
@@ -588,7 +604,64 @@ impl Scheduler {
         self.timers.head != 0
             && matches!(self.procs[self.timers.head].task.state, State::Sleep(t) if t <= now)
     }
+    // Called on the sole supervisor continuation. take() waits for the AP
+    // to restore the kernel CR3 before letting us touch the space again.
+    fn reclaim(&mut self, lane: usize, recall: bool) -> Option<(u32, u64)> {
+        let slice = smp::take(lane, recall)?;
+        let task = &mut self.procs[slice.pid].task;
+        assert!(task.state == State::Running(lane as u8));
+        task.state = State::Ready;
+        task.ctx = slice.ctx;
+        task.ticks += slice.ticks;
+        Some((slice.pid, slice.addr))
+    }
+    fn revoke(&mut self, pid: u32) {
+        if let State::Running(lane) = self.procs[pid].task.state {
+            assert_eq!(self.reclaim(lane as usize, true).unwrap().0, pid);
+        }
+    }
+    fn sync_user(&mut self, pid: u32) {
+        if let Some(State::Running(lane)) = self.procs.get(pid).map(|p| p.task.state) {
+            let (id, addr) = self.reclaim(lane as usize, true).unwrap();
+            assert_eq!(id, pid);
+            self.complete(id, addr);
+        }
+    }
+    fn complete(&mut self, i: u32, addr: u64) {
+        let p = &mut self.procs[i];
+        match p.task.ctx.regs.vector {
+            32..48 | smp::RESCHEDULE => (),
+            128 if p.resources.app.is_some() => p.task.state = State::Request,
+            128 => self.syscall(i),
+            _ => self.exception(i, addr),
+        }
+        if self.procs.get(i).is_some() {
+            self.enqueue(i)
+        }
+    }
+    fn prepare(&mut self, now: u64) -> Option<u32> {
+        let i = self.ready.pop(&mut self.procs)?;
+        let p = &mut self.procs[i];
+        if p.cancel {
+            self.finish(i, 143);
+            return None;
+        }
+        if p.task.deadline != 0 {
+            p.task.wakeups += 1;
+            p.task.wake_late = p.task.wake_late.max(now - p.task.deadline);
+            p.task.deadline = 0;
+        }
+        self.switches += 1;
+        Some(i)
+    }
     fn turn(&mut self, now: u64) -> bool {
+        let mut progress = false;
+        for lane in 1..smp::count() {
+            if let Some((pid, addr)) = self.reclaim(lane, false) {
+                self.complete(pid, addr);
+                progress = true;
+            }
+        }
         while self.due(now) {
             let pid = self.timers.pop(&mut self.procs).unwrap();
             let t = &mut self.procs[pid].task;
@@ -599,20 +672,30 @@ impl Scheduler {
             t.state = State::Ready;
             self.enqueue(pid);
         }
-        let Some(i) = self.ready.pop(&mut self.procs) else {
-            return false;
-        };
-        let p = &mut self.procs[i];
-        if p.cancel {
-            self.finish(i, 143);
+        if self.ready.head == 0 {
+            return progress;
+        }
+        let Some(i) = self.prepare(now) else {
             return true;
+        };
+        for lane in 1..smp::count() {
+            if self.ready.head == 0 {
+                break;
+            }
+            if !smp::available(lane) {
+                continue;
+            }
+            let Some(pid) = self.prepare(now) else {
+                continue;
+            };
+            let p = &mut self.procs[pid];
+            p.task.state = State::Running(lane as u8);
+            unsafe {
+                smp::dispatch(lane, pid, p.resources.space.root(), p.task.ctx);
+            }
         }
-        if p.task.deadline != 0 {
-            p.task.wakeups += 1;
-            p.task.wake_late = p.task.wake_late.max(now - p.task.deadline);
-            p.task.deadline = 0;
-        }
-        self.switches += 1;
+        smp::bsp_slice();
+        let p = &mut self.procs[i];
         let ctx = &mut p.task.ctx;
         let addr = p
             .resources
@@ -620,33 +703,38 @@ impl Scheduler {
             .with_active(|_| unsafe { idle::enter_user(ctx) });
         let v = ctx.regs.vector;
         if (32..48).contains(&v) {
-            unsafe { idle::irq(v) }
+            unsafe { idle::irq(v, true) }
             if v == 32 {
                 p.task.ticks += 1;
                 self.user += 1
             }
         }
+        if v == smp::RESCHEDULE {
+            smp::eoi();
+        }
         idle::enable();
         self.last_turn = idle::now();
-        match v {
-            32..48 => (),
-            128 if p.resources.app.is_some() => p.task.state = State::Request,
-            128 => self.syscall(i),
-            _ => self.exception(i, addr),
-        }
-        if self.procs.get(i).is_some() {
-            self.enqueue(i)
-        }
+        self.complete(i, addr);
         true
     }
     fn snapshot(&mut self, sample: bool) -> Snapshot {
+        // The BSP alone updates the samples from the PIT interrupt. Read
+        // a single sampling interval, even if an IRQ interrupts the copy.
+        let (ticks, ap_user, ap_kernel) = loop {
+            let ticks = idle::now();
+            let (user, kernel) = smp::ap_time();
+            if ticks == idle::now() {
+                break (ticks, user, kernel);
+            }
+        };
+        let capacity = ticks * (smp::count() - 1) as u64;
         let mut s = Snapshot {
             active: self.procs.len,
             waiters: 0,
             statuses: self.exits.iter().flatten().count(),
-            ticks: idle::now(),
-            user: self.user,
-            idle: self.idle,
+            ticks,
+            user: self.user + ap_user,
+            idle: self.idle + capacity - ap_user - ap_kernel,
             extra: self.extra,
             switches: self.switches,
             io_turns: self.io_turns,
@@ -657,8 +745,9 @@ impl Scheduler {
         self.procs.visit_mut(|p| {
             s.statuses += p.unread;
             if sample {
-                p.task.interval = p.task.ticks - p.task.last_sample;
-                p.task.last_sample = p.task.ticks;
+                let ticks = p.task.cpu_ticks();
+                p.task.interval = ticks - p.task.last_sample;
+                p.task.last_sample = ticks;
             }
             if let Some(app) = &p.resources.app {
                 s.handles += app.handles()
@@ -666,7 +755,7 @@ impl Scheduler {
             if p.resources.reader.is_some() {
                 s.handles += 1;
             }
-            if p.task.state != State::Ready && !p.task.stopped {
+            if !matches!(p.task.state, State::Ready | State::Running(_)) && !p.task.stopped {
                 s.waiters += 1;
             }
         });
@@ -794,6 +883,7 @@ pub fn active(pid: u32) -> bool {
 
 // No scheduler borrow or other critical section spans HLT.
 pub fn service(deadline: u64, volume: Option<&mut Volume<Disk>>, defer_input: bool) {
+    crate::usb::poll();
     if crate::net::poll() {
         with(Scheduler::notify_io);
     }

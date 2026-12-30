@@ -11,13 +11,15 @@ static void status(const char *msg) {
     dirty = 1;
 }
 static void result(int r) {
-    status(r >= 0         ? "Готово"
-           : r == -ENOMEM ? "Недостаточно памяти"
-           : r == -EBUSY  ? "Файл уже открыт"
-           : r == -ENOSPC ? "Недостаточно места"
-           : r == -EEXIST ? "Имя занято"
-           : r == -ENOENT ? "Файл не найден"
-                          : "Ошибка операции");
+    status(r >= 0               ? "Готово"
+           : r == -ENOMEM       ? "Недостаточно памяти"
+           : r == -EBUSY        ? "Файл занят или защищён точкой"
+           : r == -EUNCONFIRMED ? "Запись не подтверждена. Перезагрузите"
+           : r == -EIO          ? "Ошибка диска. Проверьте копию тома"
+           : r == -ENOSPC       ? "Недостаточно места"
+           : r == -EEXIST       ? "Имя занято"
+           : r == -ENOENT       ? "Файл не найден"
+                                : "Ошибка операции");
 }
 static void foot(const char *text) {
     fill(0, H - 28, W, 28, t.bar);
@@ -32,25 +34,37 @@ static void dialog(int kind, const char *q, const char *value) {
     prompt = q;
     dirty = 1;
 }
-enum { MKDIR = 1, NEWFILE, MOVEFILE, COPYFILE, DELETEFILE, FINDTEXT, UNSAVED, KILLPROC };
+enum {
+    MKDIR = 1,
+    NEWFILE,
+    MOVEFILE,
+    COPYFILE,
+    DELETEFILE,
+    FINDTEXT,
+    UNSAVED,
+    KILLPROC,
+    RESTORE,
+    DROP
+};
 static void modal_draw(void) {
-    int l = modal == UNSAVED || modal == DELETEFILE || modal == KILLPROC ? 80 : 111;
+    int l =
+        modal == UNSAVED || modal == DELETEFILE || modal == KILLPROC || modal == DROP ? 80 : 111;
     int w = min(W - 10, 408), x = (W - w) / 2, y = max(0, (H - l) / 2);
     l = min(l, H);
     fill(x, y, w, l, t.panel);
     border(x, y, w, l, t.accent);
     label(x + 12, y + 6, prompt, x + w - 8, t.text);
-    if (modal <= COPYFILE || modal == FINDTEXT)
+    if (modal <= COPYFILE || modal == FINDTEXT || modal == RESTORE)
         field(x + 10, y + 28, w - 20, entry);
     int count = modal == UNSAVED ? 3 : 2;
     int step = (w - 14) / count;
     for (int i = 0; i < count; i++)
         button(x + 9 + step * i, y + l - 32, step - 4,
-               i == count - 1        ? "Отмена"
-               : i == 1              ? "Не сохранять"
-               : modal == UNSAVED    ? "Сохранить"
-               : modal == DELETEFILE ? "Удалить"
-                                     : "OK",
+               i == count - 1                         ? "Отмена"
+               : i == 1                               ? "Не сохранять"
+               : modal == UNSAVED                     ? "Сохранить"
+               : modal == DELETEFILE || modal == DROP ? "Удалить"
+                                                      : "OK",
                i == hot);
 }
 static void dismiss(void) {
@@ -85,12 +99,14 @@ static int textkey(Event e, char *s, int cap) {
     return 0;
 }
 static int click(Event e) { return e.t == BUTTON && (e.c & 1) && !(e.e & 1); }
-#include "files.h"
 #include "edit.h"
+#include "files.h"
+#include "recover.h"
 #include "utilities.h"
 static void answer(Event e) {
     int count = modal == UNSAVED ? 3 : 2;
-    int l = min(H, modal >= DELETEFILE && modal != FINDTEXT ? 80 : 111), w = min(W - 10, 408);
+    int l = min(H, modal >= DELETEFILE && modal != FINDTEXT && modal != RESTORE ? 80 : 111),
+        w = min(W - 10, 408);
     if (e.t == KEY) {
         if (e.a == 1) {
             dismiss();
@@ -101,7 +117,7 @@ static void answer(Event e) {
             return;
         }
         if (e.a != 28 && e.b != 10) {
-            if (modal <= COPYFILE || modal == FINDTEXT)
+            if (modal <= COPYFILE || modal == FINDTEXT || modal == RESTORE)
                 textkey(e, entry, sizeof entry);
             return;
         }
@@ -117,10 +133,19 @@ static void answer(Event e) {
     int k = modal;
     modal = 0;
     if (k == UNSAVED) {
-        done = hot || save_doc();
+        if (hot) {
+            int r = gui(36, 0, 0, 0, 0);
+            if (r < 0)
+                result(r);
+            else
+                done = 1;
+        } else
+            done = save_doc();
         if (!done)
             dismiss();
-    } else if (k == FINDTEXT)
+    } else if (k == RESTORE || k == DROP)
+        recovery_action(k);
+    else if (k == FINDTEXT)
         search();
     else if (k == KILLPROC) {
         result(gui(26, process, 0, 0, 0));
@@ -175,6 +200,9 @@ static void update(Event e) {
         return;
     }
     switch (role) {
+    case RECOVER:
+        recovery_event(e);
+        break;
     case FILES:
         file_event(e);
         break;
@@ -195,6 +223,9 @@ static void update(Event e) {
 static void paint(void) {
     fill(0, 0, W, H, t.bg);
     switch (role) {
+    case RECOVER:
+        recovery_draw();
+        break;
     case FILES:
         file_draw();
         break;
@@ -220,7 +251,7 @@ int app_main(int argc, char **argv, char **env) {
     (void)env;
     if (argc == 3 && argv[1][0] == 'g')
         return web_fetch(argv[2]);
-    if (argc < 3 || argv[1][0] < '0' || argv[1][0] > '7')
+    if (argc < 3 || argv[1][0] < '0' || argv[1][0] > '8')
         return 1;
     role = argv[1][0] - '0';
     if (title(names[role]) < 0)
@@ -245,6 +276,10 @@ int app_main(int argc, char **argv, char **env) {
         update(e);
         if (done)
             break;
+        if (role == EDIT) {
+            checkpoint();
+            timer = due;
+        }
         if (W && dirty)
             paint();
         if ((role == TASKS && !modal) || busy || loading)

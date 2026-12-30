@@ -3,6 +3,14 @@
 # Called after checksum and E820, before PE. DS=ES=0.
 # 6000: signature, 6100: selected mode, 6200: controller.
 video_boot:
+    mov byte ptr [0x5e01], dl
+    mov byte ptr [0x5e00], 0
+    mov dword ptr [0x5e30], 0
+    cmp byte ptr [0x7dfd], 64
+    je installed_menu
+    test byte ptr [0x7dfd], 0x80
+    jnz live_boot
+video_start:
     mov word ptr [0x6000], 0
     mov al, [0x7dfd]
     cmp al, 1

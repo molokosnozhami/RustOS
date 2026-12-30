@@ -14,6 +14,7 @@ static Frame *closing, *capture;
 static int split = 38, ratio = 55, ru, light, speed = 2, menu = -1, exiting, full = 1, panel = 1,
            orientation;
 static int mx, my, buttons, dragbar, packets, scanmod, ext, dirty, cursor, visible, mode;
+static unsigned mouse_swaps;
 static int native_w, native_h;
 static int64_t nettime, clockmin, lastmouse, stamp;
 static uint64_t frames_sent, pixels, latency, worst, keys;
@@ -146,6 +147,12 @@ static void memory(const char *name) {
     number(latency);
     print(" max_ms=");
     number(worst);
+    print(" pointer=");
+    number(mx);
+    print(",");
+    number(my);
+    print(" swaps=");
+    number(mouse_swaps);
     print("\n");
 }
 static int launch(int type, const char *path) {
@@ -519,7 +526,17 @@ static void bench(void) {
     }
     full = 1;
 }
+#include "install.h"
 static void key(int k, int ch, int up) {
+    if (wizard) {
+        if (!up) install_key(k, ch);
+        return;
+    }
+    if (!up && k == 23 && (scanmod & ALT)) {
+        menu = -1;
+        request_install("");
+        return;
+    }
     if (!up && k == 68) {
         bench();
         return;
@@ -564,6 +581,8 @@ static void key(int k, int ch, int up) {
             }
         if (k == 35)
             launch(HANG, 0);
+        if (k == 19)
+            launch(RECOVER, 0);
         if (k == 15 && frames) {
             select_frame(focus && focus->next ? focus->next : frames);
             return;
@@ -662,8 +681,10 @@ static void mouse(int b) {
         return;
     }
     if (release && (drag || dragbar)) {
-        if (drag && a)
+        if (drag && a && drag != a) {
             swap(a, drag);
+            mouse_swaps++;
+        }
         drag = 0;
         dragbar = 0;
         return;
@@ -811,6 +832,7 @@ static void draw(void) {
     }
     if (panel)
         dock();
+    if (wizard && (full || dirty)) draw_install();
     full = panel = 0;
     flush();
 }
@@ -848,6 +870,8 @@ int app_main(int argc, char **argv, char **env) {
         launch(FILES, 0);
         launch(EDIT, "/guide.txt");
         launch(TERM, 0);
+        if (gui(40,0,0,0,0)>0)
+            launch(RECOVER,0);
     }
     int logged = 0;
     for (;;) {
@@ -855,17 +879,27 @@ int app_main(int argc, char **argv, char **env) {
             int n = gui(1, 0, 0, 0, 0);
             if (!n)
                 break;
-            if (n == 1024) {
+            if (n == 1025) {
+                if (drag || dragbar) print("pointer disconnected: drag cancelled\n");
+                if (capture) send(capture, (Event){BUTTON, mx - capture->x - 1, my - capture->y - BAR, 0, 0, buttons, scanmod, 0});
+                capture = 0;
+                buttons = dragbar = 0;
+                drag = 0;
+                lastmouse = 0;
+            } else if (n == 1024) {
                 scanmod = ext = buttons = dragbar = 0;
                 drag = 0;
                 warn("Переполнение очереди ввода");
-            } else if (n >= 768)
-                mouse(n - 768);
+            } else if (n >= 768) {
+                if (!wizard) mouse(n - 768);
+            }
             else if (n >= 512) {
                 scan(n - 512);
             } else {
                 int b = n - 256;
-                if (b == 29)
+                if (wizard)
+                    install_key(b == 13 ? 28 : b == 27 ? 1 : b == 8 ? 14 : 0, b);
+                else if (b == 29)
                     action(7);
                 else if (b == 12)
                     memory("sample");

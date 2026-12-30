@@ -97,9 +97,11 @@ pressure() {
     command_line "echo second >> safe"
     command_line "memlimit 32"
     edit_line "edit safe" '1 | intact'
-    edit_line ':r 1 edited'
+    # Equal-sized patches no longer allocate a page. Shift the suffix
+    # to force the buffered replacement path under the same memory limit.
+    edit_line ':r 1 edited-longer'
     edit_line ':w' 'error: out of memory'
-    edit_line ':p' '1 | edited'
+    edit_line ':p' '1 | edited-longer'
     command_line ':q!'
     command_line 'cat safe' $'\nintact\nsecond\n'
     unchanged

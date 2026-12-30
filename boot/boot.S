@@ -64,6 +64,7 @@ map_failed:
     xor bp, bp
 map_done:
     push bp
+    mov dl, [boot_drive]
     lcall 0x1000, 16
     pop bp
     cli

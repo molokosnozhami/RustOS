@@ -184,23 +184,35 @@ command_line 'df' 'entries: 6'
 close_vm
 echo 'PASS  automatic draft spill, edits across buffers, explicit save and discard'
 
-# Leave room for the insert but not for a second chain. Exercise the
-# read-ahead buffer on the real kernel stack, then shrink and reboot.
+# Leave room for the insert but not a second chain. Reboot after refusal,
+# then free a reserve and retry without risking the original.
 small="$work/target/rust-os.img"
 truncate -s 0 "$small"
 bytes=$(stat -c %s target/kernel.elf)
-# 180 reserved blocks, directory, kernel node + data, 120 free blocks.
-target/mkfs "$small" --sectors "$((302 + (bytes - 424 + 503) / 504))" --kernel target/kernel.elf
+# Reserve 60 sectors of the 180 after the boot files.
+target/mkfs "$small" --sectors "$((362 + (bytes - 424 + 503) / 504))" --kernel target/kernel.elf
 dd if=target/rust-os.img of="$small" bs=512 count=128 conv=notrunc status=none
 # Keep the virtual drive large enough for BIOS geometry detection.
 truncate -s 8M "$small"
 boot --live
+command_line 'edit reserve' 'type to append' '>'
+for ((index=0; index<61; index++)); do command_line "$long" edit '>';done
+command_line ':wq' saved
 command_line 'edit near.txt' 'type to append' '>'
 for ((index=0; index<80; index++)); do
     command_line "$long" edit '>'
 done
 command_line 'final' edit '>'
 command_line ':wq' saved
+command_line 'edit near.txt' '1 | ' '>'
+command_line ':i 1 inserted' edit '>'
+command_line ':wq' 'error: no space left on disk' '>'
+command_line ':q!' rustos
+command_line 'reboot' 'RustFS mounted on /'
+command_line 'edit near.txt' "1 | $long" '>'
+command_line ':p 81' '81 | final' '>'
+command_line ':q' rustos
+command_line 'rm reserve'
 command_line 'edit near.txt' '1 | ' '>'
 command_line ':i 1 inserted' edit '>'
 command_line ':wq' saved
@@ -220,4 +232,4 @@ command_line 'edit near.txt' '1 | inserted' '>'
 command_line ':p 81' '81 | final' '>'
 command_line ':q' rustos
 close_vm
-echo 'PASS  in-place streamed growth and shrink on a nearly full volume'
+echo 'PASS  safe refusal, original after reboot, retry and shrink'

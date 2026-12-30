@@ -117,7 +117,21 @@ pub fn active() -> bool {
 }
 // Enable the second i8042 port only during a session. Read ACKs with
 // interrupts masked, leaving packet decoding to the desktop.
+static PACKET: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+pub fn packet_bytes() -> usize {
+    PACKET.load(Relaxed)
+}
 pub fn mouse(on: bool) -> u64 {
+    let ps2 = ps2_mouse(on);
+    let len = if ps2 == 0 && on && crate::usb::ENABLED.load(Relaxed) {
+        4
+    } else {
+        ps2
+    };
+    PACKET.store(len as usize, Relaxed);
+    len
+}
+fn ps2_mouse(on: bool) -> u64 {
     fn wait(bit: u8, value: u8) -> bool {
         for _ in 0..20000 {
             let s = unsafe { inb(0x64) };

@@ -83,6 +83,7 @@ impl Path {
     }
 }
 struct File {
+    system: bool,
     cwd: u64,
     id: u64,
     path: Path,
@@ -95,6 +96,12 @@ impl File {
         if self.flags & O_READ == 0 {
             return Err(EBADF);
         }
+        let mut system = if self.system {
+            Some(crate::install::system(&fs.disk).map_err(errno)?)
+        } else {
+            None
+        };
+        let fs = system.as_mut().unwrap_or(fs);
         let mut n = 0;
         while n < buf.len() && self.pos < self.cursor.len {
             let part = match self.cursor.chunk(fs, self.pos) {
@@ -301,7 +308,7 @@ impl Files {
         self.slots.iter().any(|h| {
             if let Handle::Disk(file) = h {
                 let f = file.borrow();
-                f.id == id && (write || f.flags & O_WRITE != 0)
+                !f.system && f.id == id && (write || f.flags & O_WRITE != 0)
             } else {
                 false
             }
@@ -325,6 +332,12 @@ impl Files {
         }
         let fd = self.slots.reserve().map_err(errno)?;
 
+        let mut system = crate::install::for_path(fs, path.bytes()).map_err(errno)?;
+        let immutable = system.is_some();
+        if immutable && write {
+            return Err(EACCES);
+        }
+        let fs = system.as_mut().unwrap_or(fs);
         let exists = match fs.metadata(path.bytes()) {
             Ok((id, _, dir)) => {
                 if dir {
@@ -333,7 +346,9 @@ impl Files {
                 if flags & O_EXCL != 0 {
                     return Err(EEXIST);
                 }
-                self.check_busy(id, write)?;
+                if !immutable {
+                    self.check_busy(id, write)?;
+                }
                 if write {
                     fs.check_writable(id).map_err(errno)?
                 }
@@ -344,6 +359,7 @@ impl Files {
         };
         let cursor = fs.open_cursor(path.bytes()).map_err(errno)?;
         let storage = Shared::new(File {
+            system: immutable,
             cwd: fs.cwd_id(),
             id: 0,
             path,
@@ -417,7 +433,14 @@ impl Files {
     fn namespace(&self, pid: u32, src: Span, action: Action, fs: &mut Fs) -> Sys {
         let path = Path::fetch(pid, src.addr, src.len)?;
         let p = path.bytes();
+        let mut system = crate::install::for_path(fs, p).map_err(errno)?;
+        let immutable = system.is_some();
+        if immutable && matches!(action, Action::Modify(..)) {
+            return Err(EACCES);
+        }
+        let fs = system.as_mut().unwrap_or(fs);
         let (id, size, dir) = fs.metadata(p).map_err(errno)?;
+        let id = if immutable { id | 1 << 63 } else { id };
         match action {
             Action::Stat(dest) => {
                 let mut out = [0; 24];

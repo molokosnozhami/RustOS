@@ -4,6 +4,8 @@ set -euo pipefail
 sdk=$(cd -- "$(dirname -- "$0")" && pwd)
 out="${RUSTOS_SDK_OUT:-$sdk/../target/apps}"
 mkdir -p "$out"
+release=${RUSTOS_RELEASE:-1}
+[[ $release =~ ^[1-9][0-9]{0,8}$ ]] || exit 2
 sed -nE 's/^pub const ([A-Z0-9_]+): u64 = ([0-9]+);.*/#define \1 \2/p' "$sdk/abi.rs" > "$out/abi.h"
 cc -nostdlib -include "$out/abi.h" -c "$sdk/start.S" -o "$out/start.o"
 build() {
@@ -15,7 +17,7 @@ build() {
                 -C linker=ld.lld -C strip=symbols -C link-arg=-nostdlib -C link-arg=-static \
                 -C link-arg="-T$sdk/app.ld" -C link-arg="$out/start.o" "$src" -o "$dest" ;;
         *.c)
-            cc -std=c11 -Os -ffreestanding -fno-stack-protector -fno-pie -mcmodel=large \
+            cc -std=c11 -Os -ffreestanding -fno-stack-protector -fno-pie -mcmodel=large "-DROS_RELEASE=\"$release\"" \
                 -Wall -Wextra -Werror -I"$sdk" -I"$out" -c "$src" -o "$out/program.o"
             ld.lld -static -s --gc-sections -z max-page-size=4096 -T "$sdk/app.ld" \
                 "$out/start.o" "$out/program.o" -o "$dest" ;;

@@ -7,9 +7,10 @@ const SPOOL: u64 = 0xffff_fffd;
 // A download has normal file layout, including the inline prefix. It can
 // become a directory entry without copying the data chain, even at ENOSPC.
 const DOWNLOAD: u64 = 0xffff_fffc;
+pub(super) const SNAPSHOT: u64 = 0xffff_fffb;
 
 impl<D: Blocks> Volume<D> {
-    fn spool_node(&mut self, id: u64) -> Result<Sector> {
+    pub(super) fn spool_node(&mut self, id: u64) -> Result<Sector> {
         let f = self.fmt;
         if id < START {
             return Err(BAD);
@@ -23,9 +24,10 @@ impl<D: Blocks> Volume<D> {
             0
         };
         let count = f.extra(size);
-        if !matches!(kind, SPOOL | DOWNLOAD)
+        if !matches!(kind, SPOOL | DOWNLOAD | SNAPSHOT)
             || f.get(&p, f.parent) > u32::MAX as u64
-            || f.get(&p, f.parent) == 0
+            || (f.get(&p, f.parent) == 0) != (kind == SNAPSHOT)
+            || kind == SNAPSHOT && (size < 48 || &p[f.text..f.text + 8] != b"RUSTDOC1")
             || skip >= f.payload
             || kind == SPOOL && size < f.inline + skip
             || (size == f.inline + skip && skip != 0)
@@ -65,7 +67,7 @@ impl<D: Blocks> Volume<D> {
                 return Ok(None);
             }
             let p = self.spool_node(id)?;
-            if f.get(&p, f.parent) == pid as u64 {
+            if pid != 0 && f.get(&p, f.parent) == pid as u64 {
                 return Ok(Some((id, p)));
             }
             id = f.get(&p, f.link);
@@ -178,7 +180,7 @@ impl<D: Blocks> Volume<D> {
         key[..name.len()].copy_from_slice(name);
         Ok((parent, key))
     }
-    fn detach_private(&mut self, prev: u64, next: u64) -> Result<()> {
+    pub(super) fn detach_private(&mut self, prev: u64, next: u64) -> Result<()> {
         let f = self.fmt;
         if prev == 0 {
             f.set(&mut self.h, DRAFT - f.word, next);
@@ -236,7 +238,7 @@ impl<D: Blocks> Volume<D> {
             }
             let p = self.spool_node(id)?;
             let next = f.get(&p, f.link);
-            if keep(f.get(&p, f.parent) as u32) {
+            if f.get(&p, 0) == SNAPSHOT || keep(f.get(&p, f.parent) as u32) {
                 prev = id;
             } else {
                 self.transaction(|v| {

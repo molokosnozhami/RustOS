@@ -244,11 +244,14 @@ pub fn load(fs: &mut Volume<Disk>, args: &[u8], env: &[u8]) -> Result<(Space, Co
         path[5..5 + cmd.len()].copy_from_slice(cmd);
         &path[..5 + cmd.len()]
     };
+    let mut system = crate::install::for_path(fs, path)?;
+    let is_system = system.is_some();
+    let fs = system.as_mut().unwrap_or(fs);
     let (id, _, dir) = fs.metadata(path)?;
     if dir {
         return Err("is a directory");
     }
-    if apps::writing(id) {
+    if !is_system && apps::writing(id) {
         return Err("executable busy");
     }
     let cursor = fs.open_cursor(path)?;

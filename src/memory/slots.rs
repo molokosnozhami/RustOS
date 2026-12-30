@@ -70,6 +70,33 @@ impl<T, const N: usize> Slots<T, N> {
         let at = id - c.base;
         c.slots[at].as_mut().unwrap()
     }
+    pub fn reserve_at(&self, id: usize) -> Result<Vacant<T, N>> {
+        assert!(self.get(id).is_none());
+        if id < INLINE {
+            return Ok(Vacant { id, block: None });
+        }
+        let base = INLINE + (id - INLINE) / N * N;
+        let mut p = self.first.as_deref();
+        while let Some(c) = p {
+            if c.base == base {
+                return Ok(Vacant { id, block: None });
+            }
+            if c.base > base {
+                break;
+            }
+            p = c.next.as_deref();
+        }
+        let block = Owned::new(Chunk {
+            base,
+            used: 0,
+            slots: [const { None }; N],
+            next: None,
+        })?;
+        Ok(Vacant {
+            id,
+            block: Some(block),
+        })
+    }
     pub fn reserve(&self) -> Result<Vacant<T, N>> {
         if let Some(id) = self.inline.iter().position(Option::is_none) {
             return Ok(Vacant { id, block: None });

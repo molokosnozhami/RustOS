@@ -10,7 +10,7 @@ start_vm() {
     [[ $2 == sata ]] || machine=pc
     cp --reflink=auto "$1" "$work/guest.img"
     coproc VM { timeout "${guest_timeout:-50s}" qemu-system-x86_64 -machine "$machine" -m "${3}M" \
-        -smp 1 -cpu "${4:-qemu64}" -nic none \
+        -smp "${RUSTOS_CPUS:-1}" -cpu "${4:-qemu64}" -nic none \
         -drive "file=$work/guest.img,format=raw,if=ide,index=0" \
         -display none -monitor none -serial mon:stdio; }
     pid=$VM_PID

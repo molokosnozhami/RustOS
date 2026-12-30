@@ -17,7 +17,7 @@
 .global trap_vectors
 trap_vectors:
 .popsection
-.irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,128
+.irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,128,242
     vector \n
 .endr
 
@@ -54,10 +54,14 @@ trap_vectors:
     jmp .Lrestore
 
 # A user trap always returns to the *caller* of enter_user. No Rust code
-# runs with a user's SIMD state, DF or stack. Single CPU, no nested users.
+# runs with a user's SIMD state, DF or stack. One saved continuation per CPU.
 .Lfrom_user:
     mov rsi, rsp
-    mov rsp, [rip + .Lkernel_sp]
+    # GDTR is CPU-local and cannot be changed by a user segment load.
+    sub rsp, 16
+    sgdt [rsp]
+    mov rsp, [rsp + 2]
+    mov rsp, [rsp + 64]
     mov rdi, [rsp + 512]
     fxsave64 [rdi]
     fxrstor64 [rsp]
@@ -92,7 +96,9 @@ enter_user:
     push r15
     push rdi
     sub rsp, 512
-    mov [rip + .Lkernel_sp], rsp
+    sgdt [rsp]
+    mov rax, [rsp + 2]
+    mov [rax + 64], rsp
     fxsave64 [rsp]
     fxrstor64 [rdi]
     mov ax, 0x23
@@ -120,9 +126,3 @@ enter_user:
     pop rax
     add rsp, 16
     iretq
-
-.pushsection .bss
-.balign 8
-.Lkernel_sp:
-    .quad 0
-.popsection

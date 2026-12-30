@@ -3,6 +3,12 @@ use core::arch::asm;
 pub(crate) const COM1: u16 = 0x3f8;
 
 pub(crate) struct Serial;
+impl core::fmt::Write for Serial {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        Serial::write_str(self, s);
+        Ok(())
+    }
+}
 
 impl Serial {
     pub(crate) fn init(&self) {

@@ -200,6 +200,23 @@ pub struct Pool<'a> {
     hint: usize,
 }
 impl Pool<'_> {
+    // Called before installing the first kernel tables. The seed occupies
+    // ordinary RAM but is not available for allocation during the session.
+    #[allow(dead_code)]
+    pub fn pin_seed(&mut self, start: usize, len: usize) -> Result<()> {
+        let tags = self
+            .tags
+            .get_mut(start / PAGE..(start + len) / PAGE)
+            .ok_or(BAD_MAP)?;
+        if tags.is_empty() || tags.iter().any(|&v| v != FREE) {
+            return Err(BAD_MAP);
+        }
+        tags[0] = KERNEL;
+        tags[1..].fill(TAIL | KERNEL);
+        self.free -= tags.len();
+        self.peak += tags.len();
+        Ok(())
+    }
     #[cfg(not(test))]
     pub(super) fn heap_head(&self, addr: usize) -> bool {
         addr.is_multiple_of(PAGE) && self.tags.get(addr / PAGE) == Some(&HEAP)

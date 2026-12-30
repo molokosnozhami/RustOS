@@ -16,6 +16,33 @@ pub struct Device {
 }
 
 impl Device {
+    #[cfg(not(loader))]
+    pub fn write32(&self, offset: u8, value: u32) {
+        config_write32(self.bus, self.slot, self.function, offset, value);
+    }
+
+    // Called only during device discovery, before taking ownership of DMA.
+    #[cfg(not(loader))]
+    pub fn usb_bar(&self) -> crate::fs::Result<(usize, usize)> {
+        let lo = self.read32(0x10);
+        if !matches!(lo & 7, 0 | 4) || (lo & 4 != 0 && self.read32(0x14) != 0) {
+            return Err("unsupported USB BAR");
+        }
+        let base = (lo & !15) as usize;
+        let cmd = self.read32(4) & 0xffff;
+        self.write32(4, cmd & !7);
+        self.write32(0x10, u32::MAX);
+        let size = (self.read32(0x10) & !15).wrapping_neg() as usize;
+        self.write32(0x10, lo);
+        self.write32(4, cmd);
+        if !size.is_power_of_two() || size > 1 << 20 || !base.is_multiple_of(size) {
+            return Err("invalid USB BAR size");
+        }
+        crate::memory::paging::map_device(base & !4095, size + (base & 4095))?;
+        self.enable_memory_and_bus_mastering();
+        Ok((base, size))
+    }
+
     pub fn read32(&self, offset: u8) -> u32 {
         config_read32(self.bus, self.slot, self.function, offset)
     }
@@ -33,7 +60,22 @@ impl Device {
 }
 
 pub fn find_storage_controller(serial: &Serial) -> Option<Device> {
-    let device = find(|d| d.class == 1)?;
+    let mut found = None;
+    if find(|d| {
+        if d.class == 1 && matches!(d.subclass, 1 | 6) {
+            if found.is_some() {
+                return true;
+            }
+            found = Some(*d);
+        }
+        false
+    })
+    .is_some()
+    {
+        serial.write_str("ATA/AHCI: multiple controllers, no automatic selection\r\n");
+        return None;
+    }
+    let device = found?;
     serial.write_str("pci storage controller ");
     serial.write_hex_byte(device.class);
     serial.write_byte(b':');
@@ -50,7 +92,7 @@ pub fn find_storage_controller(serial: &Serial) -> Option<Device> {
     Some(device)
 }
 
-pub fn find(matches: impl Fn(&Device) -> bool) -> Option<Device> {
+pub fn find(mut matches: impl FnMut(&Device) -> bool) -> Option<Device> {
     let mut bus = 0u16;
     while bus < 256 {
         let mut slot = 0u8;
