@@ -1,0 +1,32 @@
+{
+  "baseline": {
+    "used_KiB": 8187,
+    "free_KiB": 515584,
+    "peak_KiB": 8187
+  },
+  "before_pressure_three_articles": {
+    "used_KiB": 10011,
+    "free_KiB": 513760,
+    "peak_KiB": 10015
+  },
+  "external_pressure": {
+    "used_KiB": 522175,
+    "free_KiB": 1596,
+    "peak_KiB": 522175
+  },
+  "after_eviction": {
+    "used_KiB": 523267,
+    "free_KiB": 504,
+    "peak_KiB": 523771
+  },
+  "browser_closed_under_pressure": {
+    "used_KiB": 520455,
+    "free_KiB": 3316,
+    "peak_KiB": 523771
+  },
+  "after_release": {
+    "used_KiB": 8191,
+    "free_KiB": 515580,
+    "peak_KiB": 523771
+  }
+}

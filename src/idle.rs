@@ -40,11 +40,13 @@ pub struct Frame {
 pub struct Context {
     fx: [u8; 512],
     pub regs: Frame,
+    pub fs_base: u64,
 }
 const _: () = {
     assert!(size_of::<Frame>() == 22 * 8);
     assert!(core::mem::offset_of!(Frame, cs) == 18 * 8);
     assert!(core::mem::offset_of!(Context, regs) == 512);
+    assert!(core::mem::offset_of!(Context, fs_base) == 688);
 };
 
 impl Context {
@@ -54,6 +56,7 @@ impl Context {
         fx[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
         Self {
             fx,
+            fs_base: 0,
             regs: Frame {
                 rip: ip as u64,
                 rsp: sp as u64,
@@ -71,6 +74,7 @@ unsafe extern "C" {
     static trap_vectors: [u64; 50];
     fn ap_wake();
     fn ap_irq();
+    fn linux_entry();
     // Requires a valid user frame and its CR3. Returns CR2 with IF clear.
     pub fn enter_user(context: *mut Context) -> u64;
 }
@@ -83,12 +87,18 @@ struct Descriptor {
 static mut IDT: [[u32; 4]; 256] = [[0; 4]; 256];
 #[repr(C, align(16))]
 pub struct CpuTables {
-    gdt: [u64; 8],
-    // Outside the GDT limit. traps.S addresses this via GDTR.base + 64.
+    gdt: [u64; 10],
+    // Outside the GDT limit; addressed by traps.S via GDTR and SWAPGS.
     continuation: usize,
+    syscall_stack: usize,
+    user_rsp: usize,
     tss: [u8; 104],
 }
-const _: () = assert!(core::mem::offset_of!(CpuTables, continuation) == 64);
+const _: () = {
+    assert!(core::mem::offset_of!(CpuTables, continuation) == 80);
+    assert!(core::mem::offset_of!(CpuTables, syscall_stack) == 88);
+    assert!(core::mem::offset_of!(CpuTables, user_rsp) == 96);
+};
 const TEMPLATE: CpuTables = CpuTables {
     gdt: [
         0,
@@ -99,8 +109,12 @@ const TEMPLATE: CpuTables = CpuTables {
         0x00affa000000ffff,
         0,
         0,
+        0x00af9a000000ffff, // SYSCALL CS=0x40
+        0x00cf92000000ffff, // SYSCALL SS=0x48
     ],
     continuation: 0,
+    syscall_stack: 0,
+    user_rsp: 0,
     tss: [0; 104],
 };
 static mut BSP: CpuTables = TEMPLATE;
@@ -129,10 +143,12 @@ struct Queue {
     head: usize,
     count: usize,
     lost: u64,
+    generation: u64,
     ctrl: bool,
 }
 impl Queue {
     fn push(&mut self, mut item: Input) {
+        self.generation = self.generation.wrapping_add(1);
         if let Input::Scan(code) = item {
             if code & 127 == 0x1d {
                 self.ctrl = code < 128
@@ -161,6 +177,7 @@ static INPUT: Shared = Shared(UnsafeCell::new(Queue {
     head: 0,
     count: 0,
     lost: 0,
+    generation: 0,
     ctrl: false,
 }));
 
@@ -184,6 +201,11 @@ pub fn mouse_packet(packet: [u8; 4]) {
             q.push(Input::Mouse(b))
         }
     })
+}
+// Inspect queue occupancy and the producer sequence under the same CLI.
+// Popping one byte does not turn the rest of the same paste into a new IRQ.
+pub fn pending_generation() -> Option<u64> {
+    with_queue(|q| (q.count != 0).then_some(q.generation))
 }
 pub fn pending() -> bool {
     with_queue(|q| q.count != 0)
@@ -252,6 +274,24 @@ pub fn wait_since(tick: u64, defer_input: bool) -> bool {
     }
 }
 
+pub fn has_syscall() -> bool {
+    use core::arch::x86_64::__cpuid;
+    __cpuid(0x80000000).eax >= 0x80000001 && (__cpuid(0x80000001).edx & (1 << 11)) != 0
+}
+
+unsafe fn syscall_init(cpu: *mut CpuTables, stack: usize) {
+    unsafe fn wrmsr(n: u32, v: u64) {
+        asm!("wrmsr", in("ecx") n, in("eax") v as u32, in("edx") (v >> 32) as u32, options(nostack));
+    }
+    (*cpu).syscall_stack = stack;
+    wrmsr(0xc0000102, cpu as u64); // KERNEL_GS_BASE; user FSGSBASE stays disabled
+    wrmsr(0xc0000081, 0x40 << 32); // STAR, return uses IRETQ, not SYSRET
+    wrmsr(0xc0000082, linux_entry as *const () as u64);
+    wrmsr(0xc0000084, 0x47700); // FMASK: TF IF DF IOPL NT AC
+    asm!("rdmsr", "or eax, 1", "wrmsr", in("ecx") 0xc0000080u32,
+         out("eax") _, out("edx") _, options(nostack));
+}
+
 // Each AP owns this allocation until shutdown. Only the BSP populates the IDT.
 pub unsafe fn install_cpu(cpu: *mut CpuTables, tops: [usize; 3]) {
     cpu.write(TEMPLATE);
@@ -272,7 +312,7 @@ pub unsafe fn install_cpu(cpu: *mut CpuTables, tops: [usize; 3]) {
         .write(103 | ((base & 0xffffff) << 16) | (0x89 << 40) | ((base & 0xff000000) << 32));
     gdt.add(7).write(base >> 32);
     let gdtr = Descriptor {
-        limit: 63,
+        limit: (size_of::<[u64; 10]>() - 1) as u16,
         base: gdt as u64,
     };
     asm!("lgdt [{}]","mov ax, 0x30","ltr ax",in(reg)&gdtr,out("ax") _,options(nostack));
@@ -283,6 +323,7 @@ pub unsafe fn install_cpu(cpu: *mut CpuTables, tops: [usize; 3]) {
         base: addr_of_mut!(IDT) as u64,
     };
     asm!("lidt [{}]",in(reg)&idtr,options(nostack,preserves_flags));
+    if has_syscall() { syscall_init(cpu, tops[0]); }
 }
 pub fn init() {
     unsafe {

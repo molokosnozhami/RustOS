@@ -1,0 +1,18 @@
+RustOS stage 2 | RustFS /boot/kernel.elf
+pci storage controller 01:06:01 vendor=8086 device=2922
+RustOS x86_64 | BIOS
+pci storage controller 01:06:01 vendor=8086 device=2922
+VBE ready
+SMP online=1
+SATA/AHCI - verified 512 bytes at LBA 1
+RustFS mounted on /
+desktop idle KiB=1863 free=521908 peak_KiB=1863 ticks=5 idle=0 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8187 free=515584 peak_KiB=8187 ticks=115 idle=96 frames=2 pixels=1259800 pointer=512,384 swaps=0
+Browser: first ms=30
+Browser: ready ms=30
+Browser: first ms=0
+Browser: ready ms=0
+Browser: first ms=10
+Browser: ready ms=10
+Browser: state help:files.html pos=0 tabs=1

@@ -16,7 +16,13 @@ static inline int net_connect(int fd, uint32_t ip, uint16_t port) {
     return call(SYS_SOCKET, 2, fd, ip, port, 0);
 }
 static inline int net_wait(int fd, int mask, uint64_t until) {
-    return call(SYS_SOCKET, 3, fd, mask, until, 0);
+    if (mask < READABLE || mask > (READABLE | WRITABLE))
+        return -EINVAL;
+    WaitSource sources[] = {{fd, WAIT_READ}, {fd, WAIT_WRITE}};
+    int r = wait_any(sources + (mask == WRITABLE), mask == 3 ? 2 : 1, until);
+    if (!r)
+        return until ? -ETIMEDOUT : -EAGAIN;
+    return r > 0 && mask == WRITABLE ? WRITABLE : r;
 }
 static inline int net_shutdown(int fd) { return call(SYS_SOCKET, 4, fd, 0, 0, 0); }
 static inline int net_listen(int fd) { return call(SYS_SOCKET, 5, fd, 0, 0, 0); }

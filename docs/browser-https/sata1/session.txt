@@ -1,0 +1,187 @@
+MEM editor+terminal+files: guest_used_KiB=8795 free_KiB=514976 high_water_KiB=8795
+MEM browser-open: guest_used_KiB=11907 free_KiB=511864 high_water_KiB=11907
+origin 56025 TLSv1.3 GET '/entry'
+origin 56025 TLSv1.3 GET '/guide/index.html'
+origin 56025 TLSv1.3 GET '/guide/files.html'
+origin 56025 TLSv1.3 GET '/chapter'
+origin 56025 TLSv1.3 GET '/guide/files.html'
+origin 56025 TLSv1.3 GET '/slow'
+MEM first-before-tail: guest_used_KiB=13891 free_KiB=509880 high_water_KiB=13891
+CPU 0/TCG: host thread 27.3%, interval 3.924s
+origin 56025 TLSv1.3 GET '/long'
+MEM long-open: guest_used_KiB=11907 free_KiB=511864 high_water_KiB=13891
+origin 56025 TLSv1.3 GET '/long'
+MEM long-reload: guest_used_KiB=11907 free_KiB=511864 high_water_KiB=13891
+origin 56025 TLSv1.3 GET '/cancel'
+origin 56025 TLSv1.3 GET '/plain'
+origin 56025 TLSv1.3 GET '/overlap'
+origin 56025 TLSv1.3 GET '/plain'
+origin 56025 TLSv1.3 GET '/cut'
+origin 56025 TLSv1.3 GET '/charset'
+origin 56025 TLSv1.3 GET '/picture/normal'
+origin 56025 TLSv1.3 GET '/picture/sample.png'
+MEM png: guest_used_KiB=11907 free_KiB=511864 high_water_KiB=15863
+origin 56025 TLSv1.3 GET '/picture/wide'
+origin 56025 TLSv1.3 GET '/picture/wide.png'
+origin 56025 TLSv1.3 GET '/picture/bad'
+origin 56025 TLSv1.3 GET '/picture/bad.png'
+origin 56025 TLSv1.3 GET '/picture/mixed'
+origin 56025 TLSv1.3 GET '/picture/held'
+origin 56025 TLSv1.3 GET '/picture/held.png'
+decoder failure observed; compare PID 41 in task-before-kill.ppm
+origin 56025 TLSv1.3 GET '/download'
+origin 56025 TLSv1.3 GET '/download'
+MEM downloading: guest_used_KiB=13911 free_KiB=509860 high_water_KiB=17015
+origin 56025 TLSv1.3 GET '/download'
+origin 56025 TLSv1.3 GET '/download'
+MEM browser-closed: guest_used_KiB=8795 free_KiB=514976 high_water_KiB=17015
+RustOS stage 2 | RustFS /boot/kernel.elf
+pci storage controller 01:06:01 vendor=8086 device=2922
+RustOS x86_64 | BIOS
+pci storage controller 01:06:01 vendor=8086 device=2922
+VBE ready
+SMP online=1
+net: e1000 8086:100e DHCP
+SATA/AHCI - verified 512 bytes at LBA 1
+RustFS mounted on /
+desktop idle KiB=2015 free=521756 peak_KiB=2015 ticks=4 idle=0 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8339 free=515432 peak_KiB=8339 ticks=110 idle=96 frames=2 pixels=1259800 pointer=512,384 swaps=0
+window exit 4 code=0
+desktop closing KiB=7035 free=516736 peak_KiB=8339 ticks=116 idle=100 frames=4 pixels=2087472 pointer=512,384 swaps=0
+Shell release 1
+RustOS /bin/sh | help | F2 EN/RU | simple: rescue
+rustos$ net dhcp
+eth0 e1000 8086:100e link up 52:54:00:12:34:56 DHCP
+IPv4 10.0.2.15/24 gateway 10.0.2.2 DNS 10.0.2.3 lease 86400s
+rustos$ clock
+RTC: 2026-12-31 01:47:51 UTC untrusted | RNG: RDRAND
+not confirmed. Check UTC independently before running clock trust.
+rustos$ clock trust
+RTC: 2026-12-31 01:47:52 UTC trusted (this boot) | RNG: RDRAND
+rustos$ mem -v
+BIOS usable RAM: 523771 KiB
+Free: 521464 KiB
+Used incl. low reserve: 2307 KiB
+tasks=1 handles=3 statuses=0 free=130366 tables=19 heap=15024 B
+rustos$ net stats
+rx packets=4 bytes=2360 tx packets=4 bytes=1240
+ICMP errors=0 last type/code=0/0
+rx drops/errors=0 tx busy=0 refused=0 sockets=0 (RAM) memory=144 KiB peak=144 KiB
+rustos$ df
+RustFS v2 | blocks (512 B): 16204 total, 2960 used, 13244 free | entries: 15
+rustos$ startx
+desktop idle KiB=2475 free=521296 peak_KiB=8339 ticks=872 idle=809 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8795 free=514976 peak_KiB=8795 ticks=979 idle=905 frames=2 pixels=1259800 pointer=512,384 swaps=0
+desktop sample KiB=8795 free=514976 peak_KiB=8795 ticks=981 idle=907 frames=2 pixels=1259800 pointer=512,384 swaps=0
+Browser: first ms=30
+Browser: ready ms=30
+desktop sample KiB=11907 free=511864 peak_KiB=11907 ticks=1054 idle=972 frames=6 pixels=3636343 pointer=512,384 swaps=0
+HTTP window: received 1347 bytes
+Browser: first ms=290
+Browser: ready ms=290
+HTTP window: received 3750 bytes
+Browser: first ms=360
+Browser: ready ms=360
+Browser: anchor pos=1788
+Browser: history pos=0
+HTTP window: received 3750 bytes
+Browser: anchor pos=1788
+Browser: first ms=430
+Browser: ready ms=430
+Browser: state https://10.0.2.2:56025/guide/files.html#copy pos=587 tabs=1
+Browser: state https://10.0.2.2:56025/guide/files.html#copy pos=587 tabs=1
+Browser: first ms=350
+desktop sample KiB=13891 free=509880 peak_KiB=13891 ticks=2299 idle=1850 frames=109 pixels=73145907 pointer=512,384 swaps=0
+HTTP window: received 17275 bytes
+Browser: ready ms=960
+Browser: scroll ms=0
+Browser: first ms=490
+HTTP window: received 17275 bytes
+Browser: ready ms=510
+desktop sample KiB=11907 free=511864 peak_KiB=13891 ticks=2680 idle=2112 frames=142 pixels=95530413 pointer=512,384 swaps=0
+Browser: find pos=14129
+Browser: first ms=420
+HTTP window: received 17275 bytes
+Browser: ready ms=450
+desktop sample KiB=11907 free=511864 peak_KiB=13891 ticks=2907 idle=2281 frames=151 pixels=101659971 pointer=512,384 swaps=0
+Browser: first ms=390
+HTTP window: cancelled
+HTTP window: received 38 bytes
+Browser: first ms=480
+Browser: ready ms=480
+Browser: first ms=540
+Browser: first ms=10
+Browser: ready ms=10
+HTTP window: received 38 bytes
+Browser: first ms=310
+Browser: ready ms=310
+HTTP window: received 17275 bytes
+Browser: state https://10.0.2.2:56025/plain pos=0 tabs=2
+Browser: ready ms=4300
+Browser: state https://10.0.2.2:56025/overlap pos=0 tabs=1
+Browser: first ms=440
+HTTP window: error 44
+HTTP window: error 49
+HTTP window: received 15 bytes
+Browser: ready ms=470
+HTTP window: received 269 bytes
+Browser: first ms=400
+Browser: ready ms=400
+raster12: worker pid=31
+raster12: ready 120 x 72
+Browser: image ready
+desktop sample KiB=11907 free=511864 peak_KiB=15863 ticks=5868 idle=4157 frames=419 pixels=284184587 pointer=512,384 swaps=0
+HTTP window: received 267 bytes
+raster12: worker pid=34
+Browser: first ms=930
+Browser: ready ms=930
+raster12: fallback
+Browser: image unavailable
+HTTP window: received 266 bytes
+raster12: worker pid=37
+Browser: first ms=590
+Browser: ready ms=590
+raster12: fallback
+Browser: image unavailable
+HTTP window: received 294 bytes
+Browser: first ms=350
+Browser: ready ms=350
+HTTP window: received 267 bytes
+raster12: worker pid=41
+Browser: first ms=770
+Browser: ready ms=770
+raster12: fallback
+Browser: image unavailable
+window exit 43 code=0
+Browser: first ms=0
+Browser: ready ms=0
+HTTP window: received 131072 bytes
+Browser: ready ms=290
+window exit 45 code=0
+desktop sample KiB=13911 free=509860 peak_KiB=17015 ticks=8488 idle=6013 frames=650 pixels=418312460 pointer=512,384 swaps=0
+HTTP window: cancelled
+HTTP window: received 131072 bytes
+Browser: ready ms=290
+window exit 48 code=0
+HTTP window: saved 131072 bytes
+window exit 16 code=0
+desktop sample KiB=8795 free=514976 peak_KiB=17015 ticks=9191 idle=6610 frames=700 pixels=431007685 pointer=512,384 swaps=0
+window exit 14 code=0
+desktop closing KiB=7491 free=516280 peak_KiB=17015 ticks=9227 idle=6645 frames=701 pixels=431794117 pointer=512,384 swaps=0
+rustos$ mem -v
+BIOS usable RAM: 523771 KiB
+Free: 521464 KiB
+Used incl. low reserve: 2307 KiB
+tasks=1 handles=3 statuses=0 free=130366 tables=19 heap=15024 B
+rustos$ net stats
+rx packets=755 bytes=613910 tx packets=490 bytes=42019
+ICMP errors=0 last type/code=0/0
+rx drops/errors=0 tx busy=0 refused=0 sockets=0 (RAM) memory=144 KiB peak=240 KiB
+rustos$ df
+RustFS v2 | blocks (512 B): 16204 total, 3221 used, 12983 free | entries: 16
+rustos$
+RustFS v2 journal: 2 valid banks
+generation=199 entries=16 temporary=0 recovery=0 recycled=0 lost=0
+PASS QEMU browser HTTPS sata 1 ../QA12/https-230ed43/sata1

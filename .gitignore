@@ -5,5 +5,7 @@
 /prompts/
 *.img
 *.qcow2
+__pycache__/
+*.pyc
 .env
 .env.*

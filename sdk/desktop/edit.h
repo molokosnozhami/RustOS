@@ -222,10 +222,10 @@ static void edit_draw(void) {
     after_page = pos;
     if (length > 0 && pos <= length + 1 && (view || pos < length))
         scroll(view * 10000 / length, max(1, (pos - view) * 10000 / length), 10000, 4, H - 36);
-    foot(!modified ? "Ctrl+S  Сохранить    Ctrl+F  Поиск"
+    foot(!modified ? "Ctrl+O Открыть   Ctrl+S Запись   Ctrl+F Поиск"
          : due     ? (point ? "Есть правки после точки" : "Нет точки восстановления")
                    : "Точка на диске   Ctrl+S сохранить");
-    if (!*message && W > 365) {
+    if (!*message && W > 485) {
         int k = num(W - 100, H - 22, length, t.dim);
         txt(k, H - 22, " B", t.dim);
     }

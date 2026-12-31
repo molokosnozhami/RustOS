@@ -228,6 +228,7 @@ impl Net {
             return false;
         }
         self.last = t;
+        let mut progress = self.dirty;
         self.dirty = false;
         let up = self.card.as_ref().unwrap().up();
         let changed = up != self.link;
@@ -241,10 +242,10 @@ impl Net {
         if up {
             let card = self.card.as_mut().unwrap();
             card.budget = 24;
-            self.iface
+            progress |= self.iface
                 .as_mut()
                 .unwrap()
-                .poll(now(), card, &mut self.set);
+                .poll(now(), card, &mut self.set) == smoltcp::iface::PollResult::SocketStateChanged;
             if let Some(h) = self.dhcp {
                 match self.set.get_mut::<dhcpv4::Socket>(h).poll() {
                     Some(dhcpv4::Event::Configured(c)) => {
@@ -269,7 +270,7 @@ impl Net {
             }
         }
         self.cleanup();
-        busy || changed
+        progress || changed
     }
     fn memory(&self) -> usize {
         e1000::DMA

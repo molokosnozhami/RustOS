@@ -11,7 +11,7 @@ boot_gui(){
     if [[ ${ps2:-on} == off ]]; then model+=,i8042=off; fi
     printf '%b' "\\0${2:-1}" | dd of="$work/disk.img" bs=1 seek=509 count=1 conv=notrunc status=none
     : > "$work/log"
-    coproc QEMU { exec qemu-system-x86_64 -machine "$model" -smp "${RUSTOS_CPUS:-1}" -m "${mem:-512}M" \
+    coproc QEMU { exec qemu-system-x86_64 -machine "$model" -name rustos-qa,debug-threads=on -smp "${RUSTOS_CPUS:-1}" -m "${mem:-512}M" \
         -drive "file=$work/disk.img,format=raw,if=ide,index=0" -nic "${nic:-none}" \
         -vga "${gpu:-std}" -display none -monitor stdio -serial "file:$work/log" >/dev/null; }
     vm=$QEMU_PID

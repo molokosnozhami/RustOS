@@ -16,6 +16,8 @@ cp --reflink=auto target/rust-os.img "$disk"
 ./tools/rustfs.sh "$disk" put tools/pipe-stress.sh /stress
 ./sdk/build.sh tools/tty-probe.c "$work/tty-probe"
 ./tools/rustfs.sh "$disk" put "$work/tty-probe" /bin/tty-probe
+./sdk/build.sh tools/dir-grant.c "$work/dir-grant"
+./tools/rustfs.sh "$disk" put "$work/dir-grant" /bin/dir-grant
 guest_timeout=180s
 bytes=$(stat -c %s target/kernel.elf)
 fail(){ echo "FAIL $bus: expected $1, got: ${response: -800}" >&2; exit 1; }
@@ -45,6 +47,7 @@ for bus in sata ata; do
     boot "$disk" "$bus" 512
     [[ $response == *'/bin/sh | help'* ]] || fail 'Ring 3 shell'
     meters
+    cmd '/bin/dir-grant' 'PASS directory grant'
     cmd 'mkdir notes'
     cmd 'cd notes'
     cmd 'NAME="старый ПК"'

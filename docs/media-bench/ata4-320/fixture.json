@@ -1,0 +1,12 @@
+{
+  "width": 320,
+  "height": 240,
+  "fps": 24,
+  "frames": 14400,
+  "seconds": 600,
+  "audio": "MP2 128k 48k stereo",
+  "bytes": 23590912,
+  "total_bps": 314545,
+  "sha256": "e204a6b517cfd4c15c621ceeed630636715bd4ca8f001d383e89fc76ae40f9c3",
+  "ffmpeg": "ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers"
+}

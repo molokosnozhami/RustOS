@@ -1,0 +1,32 @@
+sata
+SMP online=4 AP jobs: 0 0 0
+desktop idle KiB=1987 free=521784 peak_KiB=1987 ticks=12 idle=9 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8311 free=515460 peak_KiB=8439 ticks=122 idle=115 frames=2 pixels=1259800 pointer=512,384 swaps=0
+desktop sample KiB=8311 free=515460 peak_KiB=8439 ticks=130 idle=123 frames=2 pixels=1259800 pointer=512,384 swaps=0
+desktop closing KiB=7007 free=516764 peak_KiB=8439 ticks=142 idle=134 frames=3 pixels=2046232 pointer=512,384 swaps=0
+Used incl. low reserve: 2283 KiB
+tasks=1 handles=3 statuses=0 free=130372 tables=18 heap=14048 B
+desktop idle KiB=2451 free=521320 peak_KiB=8439 ticks=294 idle=283 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=5535 free=518236 peak_KiB=8439 ticks=396 idle=384 frames=1 pixels=786432 pointer=512,384 swaps=0
+desktop sample KiB=5535 free=518236 peak_KiB=8439 ticks=517 idle=505 frames=1 pixels=786432 pointer=512,384 swaps=0
+desktop closing KiB=5535 free=518236 peak_KiB=8439 ticks=525 idle=513 frames=1 pixels=786432 pointer=512,384 swaps=0
+Used incl. low reserve: 2283 KiB
+tasks=1 handles=3 statuses=0 free=130372 tables=18 heap=14048 B
+ata
+SMP online=4 AP jobs: 0 0 0
+desktop idle KiB=1983 free=521792 peak_KiB=1983 ticks=10 idle=7 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8307 free=515468 peak_KiB=8435 ticks=121 idle=114 frames=2 pixels=1259800 pointer=512,384 swaps=0
+desktop sample KiB=8307 free=515468 peak_KiB=8435 ticks=127 idle=119 frames=2 pixels=1259800 pointer=512,384 swaps=0
+desktop closing KiB=7003 free=516772 peak_KiB=8435 ticks=140 idle=131 frames=3 pixels=2046232 pointer=512,384 swaps=0
+Used incl. low reserve: 2279 KiB
+tasks=1 handles=3 statuses=0 free=130374 tables=17 heap=14048 B
+desktop idle KiB=2447 free=521328 peak_KiB=8435 ticks=292 idle=281 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=5531 free=518244 peak_KiB=8435 ticks=394 idle=381 frames=1 pixels=786432 pointer=512,384 swaps=0
+desktop sample KiB=5531 free=518244 peak_KiB=8435 ticks=516 idle=503 frames=1 pixels=786432 pointer=512,384 swaps=0
+desktop closing KiB=5531 free=518244 peak_KiB=8435 ticks=525 idle=512 frames=1 pixels=786432 pointer=512,384 swaps=0
+Used incl. low reserve: 2279 KiB
+tasks=1 handles=3 statuses=0 free=130374 tables=17 heap=14048 B

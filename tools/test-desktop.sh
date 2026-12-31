@@ -127,7 +127,9 @@ expect_gui 'window exit 6 code=137'
 keys alt-f4 alt-tab alt-tab alt-right alt-m alt-spc
 keys alt-s alt-ret ret tab tab tab ret
 shot target/desktop/settings.png
-keys alt-f4 alt-w ret
+keys alt-f4 alt-w ctrl-u
+type_gui 'http://10.0.2.2:8080/hello'
+keys ret
 expect_gui 'HTTP window: error'
 stop_gui
 check_log
@@ -193,7 +195,7 @@ rg -q 'HTTP window: cancelled' "$work/log"
 keys ctrl-u
 type_gui "http://10.0.2.2:$port/bin"
 keys ret
-expect_gui 'HTTP window: received 4096 bytes'
+expect_gui "HTTP window: received $(stat -c %s "$work/binary") bytes"
 keys alt-f4 alt-tab alt-tab alt-right
 sleep 2
 keys f12

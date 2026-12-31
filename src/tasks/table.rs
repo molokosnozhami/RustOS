@@ -147,9 +147,12 @@ impl Pending {
         Self([const { None }; 64])
     }
     pub fn contains(&self, pid: u32) -> bool {
+        self.has_exit(pid, None)
+    }
+    pub fn has_exit(&self, pid: u32, parent: Option<u32>) -> bool {
         let mut item = self.0[pid as usize % self.0.len()].as_deref();
         while let Some(node) = item {
-            if node.exit.pid == pid {
+            if node.exit.pid == pid && parent.is_none_or(|id| id == node.exit.parent) {
                 return true;
             }
             item = node.next.as_deref();

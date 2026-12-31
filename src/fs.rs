@@ -296,7 +296,68 @@ fn load_header(disk: &mut impl Blocks, base: u64, end: u64) -> Result<Option<Sec
     Ok(Some(h))
 }
 
+// Retained only in kernel memory; callers cannot supply raw sector addresses.
+pub struct NameScan {
+    generation: u64,
+    parent: u64,
+    bucket: usize,
+    next: u64,
+    left: u64,
+}
+
 impl<D: Blocks> Volume<D> {
+    pub fn start_names(&mut self, path: &[u8]) -> Result<NameScan> {
+        let parent = self.resolve(path)?;
+        if self.fmt.get(&self.node(parent)?, 0) != DIR {
+            return Err(NOT_DIR);
+        }
+        Ok(NameScan {
+            generation: long(&self.h, 8),
+            parent,
+            bucket: 0,
+            next: ROOT,
+            left: self.fmt.get(&self.h, self.fmt.count),
+        })
+    }
+
+    // Bound work by index nodes visited, even for sparse directories.
+    #[cfg(test)]
+    pub fn scan_names(&mut self, scan: &mut NameScan, mut show: impl FnMut(&[u8])) -> Result<bool> {
+        self.scan_entries(scan, |name, _, _| show(name))
+    }
+
+    pub fn scan_percent(&self, scan: &NameScan) -> u64 {
+        let total = self.fmt.get(&self.h, self.fmt.count);
+        (total - scan.left) * 100 / total.max(1)
+    }
+
+    pub fn scan_entries(
+        &mut self,
+        scan: &mut NameScan,
+        mut show: impl FnMut(&[u8], bool, usize),
+    ) -> Result<bool> {
+        if scan.generation != long(&self.h, 8) {
+            return Err("volume changed");
+        }
+        let f = self.fmt;
+        for _ in 0..42 {
+            while scan.next == ROOT {
+                if scan.bucket == f.buckets {
+                    return if scan.left == 0 { Ok(true) } else { Err(BAD) };
+                }
+                scan.next = f.get(&self.h, f.index + f.word * scan.bucket);
+                scan.bucket += 1;
+            }
+            scan.left = scan.left.checked_sub(1).ok_or(BAD)?;
+            let p = self.node(scan.next)?;
+            if f.get(&p, f.parent) == scan.parent {
+                show(f.name(&p), f.get(&p, 0) == DIR, long(&p, f.len) as usize);
+            }
+            scan.next = f.get(&p, f.link);
+        }
+        Ok(false)
+    }
+
     // Stage 2 sees committed pages even before the next checkpoint. It must
     // never perform recovery writes or discard the editor's draft.
     pub fn mount_read_only(mut disk: D) -> Result<Self> {

@@ -21,8 +21,8 @@ for v in 2 1; do
     cp --reflink=auto target/rust-usb.img "$work/live$v"
     printf '%b' "\\x$mode" | dd of="$work/live$v" bs=1 count=1 seek=509 conv=notrunc status=none
 done
-truncate -s 8M "$work/empty"
-echo "Стенд: $work — пустой диск 8 МиБ, порт 0. Выход из QEMU: Ctrl+A, затем x в терминале."
+truncate -s 16M "$work/empty"
+echo "Стенд: $work — пустой диск 16 МиБ, порт 0. Выход из QEMU: Ctrl+A, затем x в терминале."
 echo "Live: install → install plan 0 → команда с кодом. В графике: Alt+I."
 echo "После обновления: install confirm в основной оболочке. Без подтверждения следующая загрузка вернёт старую версию."
 selection=1

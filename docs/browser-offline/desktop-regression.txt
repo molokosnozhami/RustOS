@@ -1,0 +1,134 @@
+desktop idle KiB=1855 free=521916 peak_KiB=1855 ticks=5 idle=0 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8155 free=515616 peak_KiB=8155 ticks=121 idle=94 frames=3 pixels=1479293 pointer=512,384 swaps=0
+desktop sample KiB=8155 free=515616 peak_KiB=8155 ticks=129 idle=102 frames=3 pixels=1479293 pointer=512,384 swaps=0
+desktop sample KiB=8155 free=515616 peak_KiB=8155 ticks=456 idle=428 frames=3 pixels=1479293 pointer=512,384 swaps=0
+present 32 x 786432 pixels, ms=190
+present 1024 x 8192 pixels, ms=140
+desktop sample KiB=8155 free=515616 peak_KiB=8287 ticks=742 idle=670 frames=25 pixels=3026348 pointer=632,474 swaps=0
+window exit 4 code=0
+desktop closing KiB=6863 free=516908 peak_KiB=8287 ticks=773 idle=699 frames=26 pixels=3812780 pointer=632,474 swaps=0
+tasks=1 handles=3 statuses=0 free=130403 tables=17 heap=14048 B
+desktop idle KiB=2319 free=521452 peak_KiB=8287 ticks=928 idle=848 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=5403 free=518368 peak_KiB=8287 ticks=1031 idle=947 frames=1 pixels=786432 pointer=512,384 swaps=0
+window exit 10 code=137
+window exit 11 code=137
+window exit 12 code=0
+desktop closing KiB=5403 free=518368 peak_KiB=8287 ticks=1116 idle=1004 frames=9 pixels=6202462 pointer=512,384 swaps=0
+tasks=1 handles=3 statuses=0 free=130403 tables=17 heap=14048 B
+desktop idle KiB=2319 free=521452 peak_KiB=8287 ticks=1306 idle=1179 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=5403 free=518368 peak_KiB=8287 ticks=1408 idle=1276 frames=1 pixels=786432 pointer=512,384 swaps=0
+window exit 14 code=137
+window exit 15 code=137
+window exit 16 code=0
+desktop closing KiB=5403 free=518368 peak_KiB=8287 ticks=1487 idle=1335 frames=8 pixels=6186086 pointer=512,384 swaps=0
+tasks=1 handles=3 statuses=0 free=130403 tables=17 heap=14048 B
+PASS sata 1024x768 desktop and console resource recovery
+desktop idle KiB=1847 free=521928 peak_KiB=1847 ticks=4 idle=0 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 800x600x16 mouse=4 VRAM=937 KiB
+desktop ready KiB=6167 free=517608 peak_KiB=6167 ticks=115 idle=97 frames=2 pixels=753210 pointer=400,300 swaps=0
+desktop sample KiB=6167 free=517608 peak_KiB=6167 ticks=124 idle=106 frames=2 pixels=753210 pointer=400,300 swaps=0
+desktop sample KiB=6167 free=517608 peak_KiB=6167 ticks=447 idle=429 frames=2 pixels=753210 pointer=400,300 swaps=0
+present 32 x 480000 pixels, ms=520
+present 1024 x 8192 pixels, ms=380
+desktop sample KiB=6167 free=517608 peak_KiB=6299 ticks=800 idle=676 frames=24 pixels=1716926 pointer=520,390 swaps=0
+window exit 4 code=0
+desktop closing KiB=5243 free=518532 peak_KiB=6299 ticks=833 idle=706 frames=25 pixels=2196926 pointer=520,390 swaps=0
+tasks=1 handles=3 statuses=0 free=130406 tables=15 heap=14048 B
+desktop idle KiB=2311 free=521464 peak_KiB=6299 ticks=1003 idle=851 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 800x600x16 mouse=4 VRAM=937 KiB
+desktop ready KiB=4195 free=519580 peak_KiB=6299 ticks=1110 idle=949 frames=1 pixels=480000 pointer=400,300 swaps=0
+window exit 10 code=137
+window exit 11 code=137
+window exit 12 code=0
+desktop closing KiB=4195 free=519580 peak_KiB=6299 ticks=1189 idle=983 frames=6 pixels=2346778 pointer=400,300 swaps=0
+tasks=1 handles=3 statuses=0 free=130406 tables=15 heap=14048 B
+desktop idle KiB=2311 free=521464 peak_KiB=6299 ticks=1385 idle=1167 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 800x600x16 mouse=4 VRAM=937 KiB
+desktop ready KiB=4195 free=519580 peak_KiB=6299 ticks=1486 idle=1266 frames=1 pixels=480000 pointer=400,300 swaps=0
+window exit 14 code=137
+window exit 15 code=137
+window exit 16 code=0
+desktop closing KiB=4195 free=519580 peak_KiB=6299 ticks=1568 idle=1329 frames=9 pixels=4156076 pointer=400,300 swaps=0
+tasks=1 handles=3 statuses=0 free=130406 tables=15 heap=14048 B
+PASS ata 800x600 desktop and console resource recovery
+desktop idle KiB=1855 free=521916 peak_KiB=1855 ticks=5 idle=0 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8155 free=515616 peak_KiB=8155 ticks=124 idle=93 frames=2 pixels=1259800 pointer=512,384 swaps=0
+window exit 7 code=137
+window exit 6 code=0
+window exit 4 code=0
+desktop closing KiB=6863 free=516908 peak_KiB=9307 ticks=562 idle=435 frames=51 pixels=10438652 pointer=512,384 swaps=0
+desktop idle KiB=1855 free=521916 peak_KiB=1855 ticks=5 idle=0 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8155 free=515616 peak_KiB=8155 ticks=122 idle=97 frames=2 pixels=1259800 pointer=512,384 swaps=0
+window exit 6 code=0
+window exit 4 code=0
+desktop closing KiB=6863 free=516908 peak_KiB=10883 ticks=276 idle=211 frames=17 pixels=9857350 pointer=512,384 swaps=0
+PASS create folder, edit, copy to shell, reboot, reopen, cancel close and save
+PASS copy, rename and cancel deletion
+PASS independent TTYs, Ctrl+C and pipe
+desktop idle KiB=1855 free=521916 peak_KiB=1855 ticks=3 idle=0 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8155 free=515616 peak_KiB=8155 ticks=112 idle=94 frames=2 pixels=1259800 pointer=512,384 swaps=0
+window exit 6 code=137
+window exit 7 code=0
+window exit 8 code=0
+HTTP window: error 40
+small=1
+PASS kill unresponsive client, settings and offline HTTP
+target/gui.LJgldYs5/probe: 8544 bytes
+RustOS stage 2 | RustFS /boot/kernel.elf
+pci storage controller 01:06:01 vendor=8086 device=2922
+RustOS x86_64 | BIOS
+pci storage controller 01:06:01 vendor=8086 device=2922
+VBE ready
+SMP online=1
+SATA/AHCI - verified 512 bytes at LBA 1
+RustFS mounted on /
+desktop idle KiB=1855 free=521916 peak_KiB=1855 ticks=2 idle=0 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8155 free=515616 peak_KiB=8155 ticks=111 idle=96 frames=2 pixels=1259800 pointer=512,384 swaps=0
+window exit 4 code=0
+desktop closing KiB=6863 free=516908 peak_KiB=8155 ticks=117 idle=101 frames=3 pixels=2046232 pointer=512,384 swaps=0
+Shell release 1
+RustOS /bin/sh | help | F2 EN/RU | simple: rescue
+rustos$ startx /bin/probe /bin/probe
+desktop idle KiB=2319 free=521452 peak_KiB=8155 ticks=301 idle=279 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+draft spilled
+draft spilled
+desktop ready KiB=5887 free=517884 peak_KiB=8155 ticks=404 idle=353 frames=1 pixels=786432 pointer=512,384 swaps=0
+PASS GUI private draft
+window exit 8 code=0
+PASS GUI private draft
+window exit 9 code=0
+desktop closing KiB=5403 free=518368 peak_KiB=8155 ticks=630 idle=574 frames=3 pixels=2359296 pointer=512,384 swaps=0
+rustos$ 229376
+229376
+PASS two concurrent editor clients, 224 KiB each
+PASS OOM, no i8042, no VBE
+RustOS stage 2 | RustFS /boot/kernel.elf
+pci storage controller 01:06:01 vendor=8086 device=2922
+RustOS x86_64 | BIOS
+pci storage controller 01:06:01 vendor=8086 device=2922
+VBE ready
+SMP online=1
+net: e1000 8086:100e DHCP
+SATA/AHCI - verified 512 bytes at LBA 1
+RustFS mounted on /
+desktop idle KiB=2007 free=521764 peak_KiB=2007 ticks=4 idle=0 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8307 free=515464 peak_KiB=8307 ticks=113 idle=96 frames=2 pixels=1259800 pointer=512,384 swaps=0
+Browser: first ms=40
+Browser: ready ms=40
+HTTP window: received 26 bytes
+Browser: ready ms=160
+HTTP window: cancelled
+HTTP window: received 131103 bytes
+Browser: ready ms=170
+window exit 7 code=0
+desktop sample KiB=8415 free=515356 peak_KiB=12919 ticks=1469 idle=1107 frames=156 pixels=53789060 pointer=512,384 swaps=0
+PASS HTTP, cancel while waiting, retry and parallel binary download

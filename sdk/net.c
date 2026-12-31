@@ -1,3 +1,4 @@
+#include "download.h"
 #include "http.h"
 static int config(int n, char **v) {
     NetInfo m;
@@ -181,8 +182,17 @@ static int fetch_error(int r, int status) {
     switch (-r) {
     case BAD_URL:
         return fail("fetch: invalid URL\n");
-    case TLS_UNAVAILABLE:
-        return fail("fetch: HTTPS unavailable (TLS, trusted time, entropy and CA store missing)\n");
+    case TLS_CLOCK: return fail("fetch: no trusted clock\n");
+    case TLS_RANDOM: return fail("fetch: no secure randomness\n");
+    case TLS_ROOTS: return fail("fetch: no trusted roots\n");
+    case TLS_NAME: return fail("fetch: certificate hostname mismatch\n");
+    case TLS_DATE: return fail("fetch: certificate expired\n");
+    case TLS_CHAIN: return fail("fetch: untrusted certificate chain\n");
+    case TLS_PROTOCOL: return fail("fetch: TLS protocol error\n");
+    case TLS_DOWNGRADE: return fail("fetch: HTTPS to HTTP downgrade refused\n");
+    case TLS_FUTURE: return fail("fetch: certificate not yet valid\n");
+    case REDIRECT_LOOP: return fail("fetch: redirect loop\n");
+    case BAD_SCHEME: return fail("fetch: forbidden URL scheme\n");
     case HEADERS:
         return fail("fetch: header limit\n");
     case PROTOCOL:
@@ -202,85 +212,140 @@ static int fetch_error(int r, int status) {
         return resolve_error(r);
     }
 }
-static int fetch(int n, char **v) {
+static int stream_error(int r) {
+    if (-r >= NX && -r <= DNS_TIMEOUT)
+        return DL_DNS;
+    switch (-r) {
+    case ENOMEM: return DL_MEMORY;
+    case BAD_URL: return DL_URL;
+    case INCOMPLETE: return DL_SHORT;
+    case TLS_FUTURE: return DL_FUTURE;
+    case REDIRECT_LOOP: return DL_LOOP;
+    case BAD_SCHEME: return DL_SCHEME;
+    case REDIRECTS: return DL_LIMIT;
+    case ETIMEDOUT: return DL_TIMEOUT;
+    case TLS_CLOCK: return DL_CLOCK;
+    case TLS_RANDOM: return DL_RANDOM;
+    case TLS_ROOTS: return DL_ROOTS;
+    case TLS_NAME: return DL_NAME;
+    case TLS_DATE: return DL_DATE;
+    case TLS_CHAIN: return DL_CHAIN;
+    case TLS_PROTOCOL: return DL_TLS;
+    case TLS_DOWNGRADE: return DL_DOWNGRADE;
+    default: return -r >= BAD_URL ? DL_HTTP : DL_NETWORK;
+    }
+}
+static int frame(uint32_t type, const void *data, uint32_t size, uint64_t value) {
+    DlFrame f = {type, size, value};
+    int r = write_all(1, &f, sizeof f);
+    return r < 0 ? r : write_all(1, data, size);
+}
+static int stream_event(Http *h, const char *address, int hop, int status) {
+    int type = status ? DL_FINAL : hop ? DL_REDIRECT : DL_START;
+    int r = frame(type, address, len(address) + 1, status);
+    if (r < 0 || !status)
+        return r;
+    r = frame(DL_TYPE, h->mime, len(h->mime) + 1, 0);
+    return r < 0 ? r : frame(DL_LENGTH, 0, 0, h->sized ? h->remaining : UINT64_MAX);
+}
+static int stream_body(const unsigned char *p, int n, uint64_t total) {
+    while (n) {
+        int k = n > DL_MAX_CHUNK ? DL_MAX_CHUNK : n;
+        total += k;
+        int r = frame(DL_CHUNK, p, k, total);
+        if (r < 0)
+            return r;
+        p += k;
+        n -= k;
+    }
+    return 0;
+}
+static void number_err(uint64_t n) {
+    char text[24];
+    decimal(text, n);
+    err(text);
+}
+static void progress_line(uint64_t total, uint64_t length, uint64_t elapsed,
+                          uint64_t connect, int64_t first) {
+    err("fetch: ");
+    number_err(total);
+    err(" bytes");
+    if (length != UINT64_MAX) {
+        err(" of ");
+        number_err(length);
+    }
+    if (elapsed) {
+        err(" ");
+        number_err(total * 1000 / elapsed);
+        err(" B/s");
+    }
+    err(" connect=");
+    number_err(connect);
+    if (first >= 0) {
+        err(" ms first=");
+        number_err(first);
+    }
+    err(" ms\n");
+}
+static int fetch(int n, char **v, int stream) {
     const char *path = 0;
-    if (n == 5 && eq(v[2], "-o"))
+    if (!stream && n == 5 && eq(v[2], "-o"))
         path = v[3];
     else if (n != 3)
         return fail("fetch [-o FILE] URL\n");
-    Http h;
-    h.status = 0;
-    int r = http_open(&h, v[n - 1]);
+    static Http h;
+    int64_t start = time_ms(), first = -1;
+    int r = http_open_events(&h, v[n - 1], stream ? stream_event : 0);
     if (r < 0)
-        return fetch_error(r, h.status);
-    unsigned char out[8192];
-    int used = 0, progress = path && tty(2, 3) > 0 && tty(0, 0) == 1;
+        return stream ? stream_error(r) : fetch_error(r, h.status);
+    uint64_t length = h.sized ? h.remaining : UINT64_MAX;
+    Download disk;
+    disk.used = 0;
+    int progress = path && tty(2, 3) > 0 && tty(0, 0) == 1;
     int64_t next = time_ms() + 1000;
     uint64_t total = 0;
     for (;;) {
         const unsigned char *src;
         r = http_read(&h, &src);
+        if (r <= 0)
+            break;
+        if (first < 0)
+            first = time_ms() - start;
+        int count = r;
+        r = path ? download_push(&disk, src, count)
+                 : stream ? stream_body(src, count, total) : write_all(1, src, count);
         if (r < 0)
             break;
-        if (!r) {
-            if (path) {
-                r = call(SYS_SPOOL, 3, (uintptr_t)out, used, 0, 0);
-                if (r >= 0)
-                    r = call(SYS_SPOOL, 4, (uintptr_t)path, len(path), 0, 0);
-            }
-            break;
-        }
-        total += r;
-        if (!path) {
-            r = write_all(1, src, r);
-            if (r < 0)
-                break;
-        } else {
-            int count = r;
-            while (count) {
-                int k = 8192 - used;
-                if (count < k)
-                    k = count;
-                for (int i = 0; i < k; i++)
-                    out[used + i] = src[i];
-                src += k;
-                used += k;
-                count -= k;
-                if (used == 8192) {
-                    r = call(SYS_SPOOL, 3, (uintptr_t)out, used, 0, 0);
-                    if (r < 0)
-                        break;
-                    used = 0;
-                }
-            }
-            if (r < 0)
-                break;
-            if (progress && time_ms() >= next) {
-                char s[32];
-                decimal(s, total);
-                err("fetch: ");
-                err(s);
-                err(" bytes\n");
-                next = time_ms() + 1000;
-            }
+        total += count;
+        if (progress && time_ms() >= next) {
+            progress_line(total, length, time_ms() - start, h.connect_ms, first);
+            next = time_ms() + 1000;
         }
     }
     http_close(&h);
+    if (!r && path)
+        r = download_publish(&disk, path, 1);
     if (r < 0) {
+        if (stream)
+            return stream_error(r);
         if (path)
-            call(SYS_SPOOL, 0, 0, 0, 0, 0);
+            download_discard();
         if (r == -EPIPE)
             return 141;
         if (r == -ENOSPC || r == -EBUSY || r == -EACCES || r == -ENOENT || r == -EISDIR)
             return report("fetch", r);
         return fetch_error(r, h.status);
     }
+    if (progress)
+        progress_line(total, length, time_ms() - start, h.connect_ms, first);
     return 0;
 }
 int app_main(int argc, char **argv, char **env) {
     (void)env;
     if (argc > 1 && eq(argv[1], "fetch"))
-        return fetch(argc, argv);
+        return fetch(argc, argv, 0);
+    if (argc > 1 && eq(argv[1], "--stream"))
+        return fetch(argc, argv, 1);
     if (argc > 1 && eq(argv[1], "ping"))
         return ping(argc, argv);
     if (argc > 1 && eq(argv[1], "resolve")) {

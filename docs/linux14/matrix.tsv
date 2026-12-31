@@ -1,0 +1,71 @@
+UTC	Group	Scenario	Time_s	Result	Command
+2026-12-31T02:26:15+00:00	jobs	build	32.66	PASS	./tools/build-image.sh
+2026-12-31T02:26:20+00:00	reader	build	33.64	PASS	./tools/build-image.sh
+2026-12-31T02:26:25+00:00	base	build	34.25	PASS	./tools/build-image.sh
+2026-12-31T02:26:48+00:00	jobs	apps	56.05	PASS	./tools/test-apps.sh
+2026-12-31T02:26:54+00:00	reader	reader-model	1.5	PASS	./tools/test-reader-model.sh
+2026-12-31T02:26:55+00:00	reader	url12	0.17	PASS	/bin/sh -ec cc -O2 tools/test-url12.c -o target/test-url12 && target/test-url12
+2026-12-31T02:26:55+00:00	reader	png12	0.57	PASS	/bin/sh -ec cc -std=c11 -O2 tools/test-png12.c -o target/test-png12 && target/test-png12
+2026-12-31T02:26:56+00:00	reader	raster12	7.03	PASS	python3 tools/test-raster12.py --built
+2026-12-31T02:26:59+00:00	base	live	7.56	PASS	python3 tools/test-live.py
+2026-12-31T02:27:03+00:00	reader	raster12-gui	17.07	PASS	./tools/test-raster12-gui.sh --built
+2026-12-31T02:27:06+00:00	base	boot	11.86	PASS	./tools/test-boot.sh
+2026-12-31T02:27:18+00:00	base	loader	41.28	PASS	./tools/test-loader.sh
+2026-12-31T02:27:20+00:00	reader	browser-grants	10.67	PASS	./tools/test-browser-grants.sh --built
+2026-12-31T02:27:31+00:00	reader	browser-rights	80.17	PASS	python3 tools/test-browser-rights.py
+2026-12-31T02:27:44+00:00	jobs	tasks	69.43	PASS	./tools/test-tasks.sh
+2026-12-31T02:28:00+00:00	base	memory	72.3	PASS	./tools/test-memory.sh
+2026-12-31T02:28:51+00:00	reader	browser	75.29	PASS	./tools/test-browser.sh --built
+2026-12-31T02:28:53+00:00	jobs	shell	61.74	PASS	./tools/test-shell.sh
+2026-12-31T02:29:12+00:00	base	storage-delay	8.43	PASS	./tools/test-storage-delay.sh --built
+2026-12-31T02:29:20+00:00	base	fs	31.57	PASS	./tools/test-fs.sh
+2026-12-31T02:29:52+00:00	base	large	25.38	PASS	./tools/test-large.sh
+2026-12-31T02:29:55+00:00	jobs	filters	96.78	PASS	./tools/test-filters.sh
+2026-12-31T02:30:06+00:00	reader	https-session	218.77	PASS	python3 tools/test-https-session.py
+2026-12-31T02:30:17+00:00	network	build	32.55	PASS	./tools/build-image.sh
+2026-12-31T02:30:50+00:00	network	link	22.79	PASS	./tools/test-link.sh --built
+2026-12-31T02:31:13+00:00	network	sockets	58.88	PASS	./tools/test-sockets.sh --built
+2026-12-31T02:31:32+00:00	jobs	stage10	1.07	PASS	./tools/test-stage10.sh --built
+2026-12-31T02:31:33+00:00	jobs	accept10	8.53	PASS	./tools/test-accept10.sh --built
+2026-12-31T02:31:41+00:00	jobs	readiness	8.94	PASS	./tools/test-readiness.sh --built
+2026-12-31T02:31:50+00:00	jobs	wait-tty	10.48	PASS	./tools/test-wait-tty.sh --built
+2026-12-31T02:32:01+00:00	windows	build	31.86	PASS	./tools/build-image.sh
+2026-12-31T02:32:12+00:00	network	platform	5.05	PASS	./tools/test-platform.sh --built
+2026-12-31T02:32:17+00:00	network	fetch-interrupt	19.43	PASS	./tools/test-fetch-interrupt.sh --built
+2026-12-31T02:32:33+00:00	windows	desktop-baseline	14.8	PASS	./tools/test-desktop-baseline.sh --built
+2026-12-31T02:32:36+00:00	network	network	122.25	PASS	./tools/test-network.sh --built
+2026-12-31T02:32:48+00:00	windows	desktop	89.82	PASS	./tools/test-desktop.sh --built
+2026-12-31T02:33:45+00:00	reader	window-download	8.7	PASS	./tools/test-window-download.sh --built
+2026-12-31T02:33:54+00:00	reader	browser-https	230.97	PASS	python3 tools/test-browser-https.py
+2026-12-31T02:34:18+00:00	windows	session	61.31	PASS	./tools/test-session.sh --built
+2026-12-31T02:34:38+00:00	network	tls	91.18	PASS	./tools/test-tls.sh
+2026-12-31T02:35:19+00:00	windows	response	24.11	PASS	./tools/test-response.sh --built
+2026-12-31T02:35:43+00:00	windows	latency	36.61	PASS	./tools/test-latency.sh --built
+2026-12-31T02:36:10+00:00	network	tls-public	37.25	PASS	./tools/test-tls.sh --public
+2026-12-31T02:36:20+00:00	windows	workspaces	6.8	PASS	./tools/test-workspaces.sh --built
+2026-12-31T02:36:26+00:00	windows	workspace-state	16.24	PASS	./tools/test-workspace-state.sh --built
+2026-12-31T02:36:43+00:00	windows	smp	9.99	PASS	./tools/test-smp.sh --built
+2026-12-31T02:36:47+00:00	network	tls-stream	107.34	PASS	./tools/test-tls.sh --stream
+2026-12-31T02:36:53+00:00	devices	build	32.76	PASS	./tools/build-image.sh
+2026-12-31T02:37:25+00:00	devices	usb-live	151.15	PASS	./tools/test-usb-live.sh
+2026-12-31T02:37:45+00:00	storage	build	33.64	PASS	./tools/build-image.sh
+2026-12-31T02:38:18+00:00	storage	file-jobs	12.83	PASS	./tools/test-file-jobs.sh --built
+2026-12-31T02:38:31+00:00	storage	picker	7.21	PASS	./tools/test-picker.sh --built
+2026-12-31T02:38:39+00:00	storage	picker-lease	4.04	PASS	./tools/test-picker-lease.sh --built
+2026-12-31T02:38:43+00:00	storage	picker-pin	15.08	PASS	./tools/test-picker-pin.sh --built
+2026-12-31T02:38:58+00:00	storage	picker-recovery	14.56	PASS	./tools/test-picker-recovery.sh --built
+2026-12-31T02:39:12+00:00	storage	save-picker	42.12	PASS	./tools/test-save-picker.sh --built
+2026-12-31T02:39:54+00:00	storage	recovery	53.6	PASS	./tools/test-recovery.sh --built
+2026-12-31T02:39:57+00:00	devices	usb-controllers	144.58	PASS	./tools/test-usb-controllers.sh
+2026-12-31T02:40:48+00:00	storage	recovery-terminal	40.93	PASS	./tools/test-recovery-terminal.sh --built
+2026-12-31T02:41:29+00:00	storage	recovery-large	46.77	PASS	./tools/test-recovery-large.sh --built
+2026-12-31T02:42:16+00:00	linux	build	28.28	PASS	./tools/build-image.sh
+2026-12-31T02:42:21+00:00	devices	install	114.17	PASS	./tools/test-install.sh
+2026-12-31T02:42:44+00:00	linux	linux	41.58	PASS	./tools/test-linux.sh --built
+2026-12-31T02:43:26+00:00	linux	linux-exec	2.68	PASS	./tools/test-linux-exec.sh --built
+2026-12-31T02:43:28+00:00	linux	linux-context	1.67	PASS	./tools/test-linux-context.sh --built
+2026-12-31T02:43:30+00:00	linux	linux-resources	3.07	PASS	./tools/test-linux-resources.sh --built
+2026-12-31T02:44:15+00:00	media	build	27.66	PASS	./tools/build-image.sh
+2026-12-31T02:44:43+00:00	media	sound	15.6	PASS	./tools/test-sound.sh
+2026-12-31T02:44:59+00:00	media	media	16.63	PASS	./tools/test-media.sh --built
+2026-12-31T02:45:15+00:00	media	media-gui	136.16	PASS	./tools/test-media-gui.sh --built

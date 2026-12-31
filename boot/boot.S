@@ -18,11 +18,27 @@ _start:
     jb low_memory
 
     # Load only the second-stage RustFS reader at physical 0x10000.
+    # SeaBIOS UHCI: avoid reusing transfer descriptors within a Live
+    # read. Other profiles still load all LOADER_SECTORS at once.
     mov si, offset disk_address_packet
+    test byte ptr [0x7dfd], 0x80
+    jz load_batch
+    mov byte ptr [si+2], 1
+load_batch:
     mov dl, [boot_drive]
+    push word ptr [si+2]
+    push si
     mov ah, 0x42
     int 0x13
+    pop si
+    pop cx
     jc disk_error
+    cmp [si+2], cx
+    jne disk_error
+    add [si+8], cx
+    add word ptr [si+4], 512
+    cmp byte ptr [si+8], LOADER_SECTORS
+    jbe load_batch
 
     # Check all words before executing the second stage, including padding.
     mov ax, 0x1000
@@ -167,9 +183,9 @@ long_mode:
     mov es, ax
     mov ss, ax
     # Stage 2 enters Rust via a call on this aligned stack.
-    mov rsp, 0x80000
+    mov esp, 0x80000
     movzx edi, bp
-    mov rax, 0x10000
+    mov eax, 0x10000
     jmp rax
 
 .align 8
@@ -194,8 +210,8 @@ disk_address_packet:
 boot_drive:
     .byte 0
 disk_error_message:
-    .asciz "BIOS read/check failed"
+    .asciz "Read/check"
 memory_error_message:
-    .asciz "need 600 KiB base RAM"
+    .asciz "RAM<600K"
     .org 509
     .byte 0

@@ -3,8 +3,20 @@
 // The caller owns the session and can cancel it by closing the descriptor.
 #pragma once
 #include "dns.h"
-enum { BAD_URL = 300, TLS_UNAVAILABLE, PROTOCOL, HEADERS, INCOMPLETE, REDIRECTS, HTTP_STATUS };
+enum { BAD_URL = 300, PROTOCOL = 302, HEADERS, INCOMPLETE, REDIRECTS, HTTP_STATUS,
+       TLS_CLOCK, TLS_RANDOM, TLS_ROOTS, TLS_NAME, TLS_DATE, TLS_CHAIN, TLS_PROTOCOL, TLS_DOWNGRADE,
+       TLS_FUTURE, REDIRECT_LOOP, BAD_SCHEME };
+_Static_assert(TLS_CLOCK == 307 && TLS_PROTOCOL == 313 && TLS_FUTURE == 315, "tls/src/lib.rs");
+int tls_new(void **slot, int fd, const char *host, size_t n);
+void tls_free(void *session);
+int tls_write(void *session, const char *data, size_t n, int64_t until);
+int tls_read(void *session, unsigned char *data, size_t n, int64_t until);
 typedef struct {
+    void *tls;
+    int secure;
+    int64_t connect_ms;
+    // Caller-owned history, not on the TLS handshake stack.
+    char addresses[6][2320], mime[2048];
     int fd, status, chunked, sized, done, delimiter;
     uint64_t remaining;
     int pos, end;
@@ -12,6 +24,10 @@ typedef struct {
     char line[2048], authority[264], path[2048], location[2048];
 } Http;
 static void http_close(Http *h) {
+    if (h->tls) {
+        tls_free(h->tls);
+        h->tls = 0;
+    }
     if (h->fd >= 0)
         close(h->fd);
     h->fd = -1;
@@ -28,17 +44,28 @@ static int http_url(Http *h, const char *url, int relative) {
     for (const unsigned char *p = (const unsigned char *)url; *p; p++)
         if (*p <= 32 || *p >= 127 || *p == '\\' || *p == '#')
             return -BAD_URL;
-    if (begins(url, "https:"))
-        return -TLS_UNAVAILABLE;
-    if (begins(url, "http://"))
+    if (begins(url, "https://")) {
+        h->secure = 1;
+        url += 8;
+    } else if (begins(url, "http://")) {
+        if (h->secure)
+            return -TLS_DOWNGRADE;
         url += 7;
-    else if (relative && begins(url, "//"))
+    } else if (relative && begins(url, "//"))
         url += 2;
     else if (relative) {
         if (*url == '/')
             return join(h->path, sizeof h->path, url, "") ? 0 : -BAD_URL;
-        if (contains(url, ':'))
-            return -BAD_URL;
+        for (const char *q = url; *q && *q != '/' && *q != '?'; q++)
+            if (*q == ':')
+                return -BAD_SCHEME;
+        if (*url == '?') {
+            char *p = h->path;
+            while (*p && *p != '?')
+                p++;
+            *p = 0;
+            return join(h->path, sizeof h->path, h->path, url) ? 0 : -BAD_URL;
+        }
         char *cut = h->path + 1;
         for (char *p = h->path; *p && *p != '?'; p++)
             if (*p == '/')
@@ -46,7 +73,7 @@ static int http_url(Http *h, const char *url, int relative) {
         *cut = 0;
         return join(h->path, sizeof h->path, h->path, url) ? 0 : -BAD_URL;
     } else
-        return -BAD_URL;
+        return contains(url, ':') ? -BAD_SCHEME : -BAD_URL;
     int k = 0;
     while (*url && *url != '/' && *url != '?') {
         if (k >= 263 || (!dns_label(*url) && *url != '.' && *url != ':'))
@@ -58,11 +85,11 @@ static int http_url(Http *h, const char *url, int relative) {
     h->authority[k] = 0;
     return join(h->path, sizeof h->path, *url == '/' ? "" : "/", url) ? 0 : -BAD_URL;
 }
-static int http_send(int fd, const char *s) {
+static int http_send(Http *h, const char *s) {
     int64_t end = time_ms() + 12000;
     size_t n = len(s);
     while (n) {
-        int r = net_io(fd, (void *)s, n, 1, end);
+        int r = h->tls ? tls_write(h->tls, s, n, end) : net_io(h->fd, (void *)s, n, 1, end);
         if (r <= 0)
             return r ? r : -EPIPE;
         s += r;
@@ -73,7 +100,7 @@ static int http_send(int fd, const char *s) {
 static int request_get(Http *h) {
     char host[264];
     join(host, sizeof host, h->authority, "");
-    int port = 80;
+    int port = h->secure ? 443 : 80;
     char *p = host;
     while (*p && *p != ':')
         p++;
@@ -83,6 +110,15 @@ static int request_get(Http *h) {
     }
     if (!host[0] || port < 1 || port > 65535)
         return -BAD_URL;
+    if (h->secure) {
+        // Refuse before DNS/TCP. The TLS provider re-checks at handshake.
+        unsigned char check;
+        if (realtime_utc() < 0)
+            return -TLS_CLOCK;
+        if (random_bytes(&check, 1) != 1)
+            return -TLS_RANDOM;
+    }
+    int64_t start = time_ms();
     Answer a;
     int r = lookup(host, &a);
     if (r < 0)
@@ -100,6 +136,8 @@ static int request_get(Http *h) {
     }
     if (r < 0)
         return r;
+    if (h->secure && (r = tls_new(&h->tls, h->fd, host, len(host))) < 0)
+        return r;
     const char *parts[] = {"GET ",
                            h->path,
                            " HTTP/1.1\r\nHost: ",
@@ -107,16 +145,20 @@ static int request_get(Http *h) {
                            "\r\nUser-Agent: RustOS/1\r\nAccept: */*\r\nAccept-Encoding: "
                            "identity\r\nConnection: close\r\n\r\n",
                            0};
-    for (int i = 0; parts[i]; i++)
-        if ((r = http_send(h->fd, parts[i])) < 0)
+    for (int i = 0; parts[i]; i++) {
+        if ((r = http_send(h, parts[i])) < 0)
             return r;
+        if (!i)
+            h->connect_ms = time_ms() - start; // Includes DNS and TLS first write
+    }
     return 0;
 }
 static int more(Http *h, int64_t until) {
     if (h->pos < h->end)
         return h->end - h->pos;
     h->pos = 0;
-    h->end = net_io(h->fd, h->input, sizeof h->input, 0, until);
+    h->end = h->tls ? tls_read(h->tls, h->input, sizeof h->input, until)
+                    : net_io(h->fd, h->input, sizeof h->input, 0, until);
     return h->end;
 }
 static int readline_http(Http *h, int *left, int64_t until) {
@@ -176,7 +218,7 @@ static int read_headers(Http *h) {
         if (h->status < 100 || h->status == 101 || h->status > 599)
             return -PROTOCOL;
         h->sized = h->chunked = h->done = h->delimiter = 0;
-        h->location[0] = 0;
+        h->mime[0] = h->location[0] = 0;
         while ((n = readline_http(h, &budget, until)) > 0) {
             char *p = s;
             while (*p && *p != ':') {
@@ -200,6 +242,10 @@ static int read_headers(Http *h) {
                 if (h->chunked || h->sized || !same(p, "chunked"))
                     return -PROTOCOL;
                 h->chunked = 1;
+            } else if (same(s, "Content-Type")) {
+                if (h->mime[0])
+                    return -PROTOCOL;
+                join(h->mime, sizeof h->mime, p, "");
             } else if (same(s, "Location")) {
                 if (h->location[0])
                     return -PROTOCOL;
@@ -208,6 +254,9 @@ static int read_headers(Http *h) {
         }
         if (n < 0)
             return n;
+        // A contradictory 204 must not publish an empty file over old data.
+        if ((h->status < 200 || h->status == 204) && (h->sized || h->chunked))
+            return -PROTOCOL;
         if (h->status >= 200)
             break;
     }
@@ -217,27 +266,87 @@ static int read_headers(Http *h) {
         h->done = 1;
     return 0;
 }
-static int http_open(Http *h, const char *url) {
+// RFC 3986 dot segments on the path only. Never decode escaped octets.
+static void normalize_path(char *path) {
+    char *out = path;
+    const char *in = path;
+    while (*in == '/') {
+        const char *start = ++in;
+        while (*in && *in != '/' && *in != '?')
+            in++;
+        if (start[0] == '.' && (in == start + 1 || (in == start + 2 && start[1] == '.'))) {
+            if (in == start + 2)
+                while (out != path && *--out != '/') {}
+            if (*in != '/')
+                *out++ = '/';
+        } else {
+            *out++ = '/';
+            while (start < in)
+                *out++ = *start++;
+        }
+    }
+    while ((*out++ = *in++)) {}
+}
+// Called before connecting and after receiving terminal headers.
+// status == 0 means initial URL or a redirect, never verified content.
+typedef int (*HttpEvent)(Http *, const char *, int hop, int status);
+static int http_open_events(Http *h, const char *url, HttpEvent notify) {
     h->fd = -1;
+    h->secure = 0;
+    h->tls = 0;
+    // Fragments identify positions in the document, never HTTP request data.
+    // Keep redirect-provided fragments separately, including an explicit "#".
+    // Hop identity remains fragment-free for cycle detection.
+    char fragment[2048] = {0};
     for (int count = 0; count <= 5; count++) {
+        if (count) {
+            char *hash = h->location;
+            while (*hash && *hash != '#') hash++;
+            if (*hash) {
+                if (hash == h->location) return -REDIRECT_LOOP;
+                for (const unsigned char *p = (const unsigned char *)hash; *p; ++p)
+                    if (*p < 32 || *p == 127) return -BAD_URL;
+                if (!join(fragment, sizeof fragment, hash, "")) return -BAD_URL;
+                *hash = 0;
+            }
+        }
         int r = http_url(h, url, count);
         if (r < 0)
+            return r;
+        normalize_path(h->path);
+        char *address = h->addresses[count];
+        size_t cap = sizeof h->addresses[0];
+        if (!join(address, cap, h->secure ? "https://" : "http://", h->authority) ||
+            !join(address, cap, address, h->path))
+            return -BAD_URL;
+        for (int i = 0; i < count; i++)
+            if (eq(address, h->addresses[i]))
+                return -REDIRECT_LOOP;
+        if (notify && (r = notify(h, address, count, 0)) < 0)
             return r;
         if ((r = request_get(h)) < 0 || (r = read_headers(h)) < 0) {
             http_close(h);
             return r;
         }
         int code = h->status;
-        if (code >= 200 && code < 300 && code != 206)
-            return 0;
-        http_close(h);
         if (!(code == 301 || code == 302 || code == 303 || code == 307 || code == 308) ||
-            !h->location[0])
-            return -HTTP_STATUS;
+            !h->location[0]) {
+            if (notify && fragment[0] && !join(address, cap, address, fragment)) {
+                http_close(h);
+                return -BAD_URL;
+            }
+            r = notify ? notify(h, address, count, code) : 0;
+            if (!r && code >= 200 && code < 300 && code != 206)
+                return 0;
+            http_close(h);
+            return r < 0 ? r : -HTTP_STATUS;
+        }
+        http_close(h);
         url = h->location;
     }
     return -REDIRECTS;
 }
+static inline int http_open(Http *h, const char *url) { return http_open_events(h, url, 0); }
 static int http_read(Http *h, const unsigned char **bytes) {
     if (h->done)
         return 0;

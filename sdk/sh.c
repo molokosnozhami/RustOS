@@ -9,14 +9,18 @@ static int history_snapshot(int n) {
     return n;
 }
 static int show_help(int n, char **v) {
+    if (n > 1 && eq(v[1], "linux")) {
+        print("linux [--trace] PROGRAM [ARG ...]  static x86-64 Linux ELF\n");
+        return 0;
+    }
     if (n == 1) {
         print("RustOS sh | help NAME | simple: rescue | F2: EN/RU | Ctrl-R: find\n"
               "files   pwd cd ls mkdir touch cat cp mv rm rmdir df edit recover\n"
               "text    echo write append head tail wc grep less count copy\n"
               "network net status/stats/dhcp/static   resolve ping fetch\n"
-              "system  mem ps top cpu hw usb install disk memtest reboot clear ascii color\n"
+              "system  mem ps top clock cpu hw usb install disk memtest reboot clear ascii color\n"
               "jobs    jobs fg bg wait kill stop cont sleep | Ctrl-C Ctrl-Z\n"
-              "shell   history export unset env sh test if for while exit\n"
+              "shell   history export unset env sh test if for while exit linux\n"
               "syntax  ; && || & | < > >> 2> 2>> 2>&1    history off / -c\n");
         return 0;
     }
@@ -26,7 +30,7 @@ static int show_help(int n, char **v) {
         "grep",    "less",   "more",  "edit",   "history", "sh",     "sleep", "echo", "write",
         "append",  "export", "unset", "color",  "count",   "hello",  "jobs",  "fg",   "bg",
         "wait",    "kill",   "clear", "env",    "test",    "simple", "stop",  "cont", "disk",
-        "memtest", "ascii",  "exit",  "reboot", "net","resolve","ping","fetch","recover","cpu","hw","usb","install",0};
+        "memtest", "ascii",  "exit", "clock", "reboot", "net","resolve","ping","fetch","recover","cpu","hw","usb","install",0};
     const char *usage[] = {"[DIR]  change directory",
                            "  current directory",
                            "[DIR]  list entries",
@@ -75,6 +79,7 @@ static int show_help(int n, char **v) {
                            "  check allocator",
                            "  mascot",
                            "[STATUS]",
+                           "[trust | revoke | set YYYYMMDDhhmmss]  check UTC before trusting this boot",
                            "  restart","status | stats | dhcp | static 10.0.2.15/24 10.0.2.2 10.0.2.3",
                            "NAME","[-c COUNT] [-W MS] HOST","[-o FILE] http://HOST[:PORT]/path",
                            "list | view ID [offset] | copy ID NEW | drop ID yes","  CPU slices and ticks","[full] hardware report","ls PATH | check PATH | cat PATH | get PATH NEW | rescan","[plan PORT | apply PORT CODE | cancel | confirm | rollback]"};

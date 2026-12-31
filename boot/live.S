@@ -43,6 +43,7 @@ live_choice:
     je 1f
     xor al, al
 1:  mov [0x7dfd], al
+    mov byte ptr [0x5e26], 'H'
     mov word ptr [0x5e10], 16
     mov word ptr [0x5e12], 1
     mov dword ptr [0x5e14], 0x5c00
@@ -53,6 +54,8 @@ live_choice:
     mov ah, 0x42
     int 0x13
     jc live_error
+    cmp word ptr [0x5e12], 1
+    jne live_error
     cmp dword ptr [0x5c00], 0x56494c52
     jne live_error
     cmp dword ptr [0x5c04], 0x31304545
@@ -66,6 +69,7 @@ live_choice:
     ja live_error
     mov [0x5e0c], eax
     shl eax, 9
+    mov byte ptr [0x5e26], 'M'
     # Take the top of a usable low E820 range which covers the kernel.
     mov cx, [0x5e02]
     jcxz live_no_ram
@@ -122,10 +126,14 @@ live_check:
     mov [0x5e20], edx
     mov dword ptr [0x5e18], 129
 live_batch:
+    # SeaBIOS UHCI has 16 transfer descriptors per list; a full-speed
+    # bulk packet holds 64 bytes. Don't wrap that list during one EDD
+    # transfer. An incomplete read remains fatal, never retry a stale BOT.
+    mov byte ptr [0x5e26], 'R'
     mov eax, [0x5e0c]
-    cmp eax, 64
+    cmp eax, 2
     jbe 4f
-    mov eax, 64
+    mov eax, 2
 4:  mov [0x5e24], ax
     mov [0x5e12], ax
     mov dword ptr [0x5e14], 0x20000000
@@ -152,6 +160,7 @@ live_batch:
     mov si, 0x5e38
     xor ax, ax
     mov es, ax
+    mov byte ptr [0x5e26], 'C'
     mov ax, 0x8700
     int 0x15
     jc live_error
@@ -170,6 +179,15 @@ live_batch:
 live_error:
     mov dx, 0x3f8
     mov al, '!'
+    out dx, al
+    # Before Serial.init: do not hang on a machine without a UART.
+    mov dx, 0x3fd
+    mov cx, 4096
+7:  in al, dx
+    test al, 0x20
+    loopz 7b
+    mov dx, 0x3f8
+    mov al, [0x5e26]
     out dx, al
     mov si, offset live_failed - 0x10000
 5:  lodsb al, cs:[si]

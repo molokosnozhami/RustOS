@@ -67,7 +67,9 @@ done
 # Force a lack of temporary space without filling the host filesystem.
 bus=sata
 small=$(mktemp "$work/small.XXXXXXXX")
-target/mkfs "$small" --sectors 1600 --kernel target/kernel.elf
+# The full application set no longer fits 800 KiB. 2304 KiB still leaves
+# less than the 1280 KiB unbroken line; both ENOSPC checks remain mandatory.
+target/mkfs "$small" --sectors 4608 --kernel target/kernel.elf
 target/mkfs "$small" --apps-copy target/apps
 target/mkfs "$small" --put-copy "$work/probe" /bin/probe
 dd if="$disk" of="$small" bs=512 count=128 conv=notrunc status=none

@@ -101,8 +101,21 @@ impl Console<'_> {
                 })
             });
         }
+        let mut budget = usize::MAX;
+        if let Err(e) = self.fill_line(&mut budget)? {
+            return Some(Err(e));
+        }
+        let count = (self.filled - self.taken).min(dst.len());
+        dst[..count].copy_from_slice(&self.line[self.taken..self.taken + count]);
+        self.taken += count;
+        if self.taken == self.filled {
+            self.set_raw(false)
+        }
+        Some(Ok(count))
+    }
+    fn fill_line(&mut self, budget: &mut usize) -> Option<Result<()>> {
         while !self.complete {
-            match self.app_read()? {
+            match self.next_input(budget)? {
                 Err(e) => return Some(Err(e)),
                 Ok(None) => self.complete = true,
                 Ok(Some(8 | 127)) => {
@@ -122,14 +135,30 @@ impl Console<'_> {
                 }
             }
         }
-        let count = (self.filled - self.taken).min(dst.len());
-        dst[..count].copy_from_slice(&self.line[self.taken..self.taken + count]);
-        self.taken += count;
-        if self.taken == self.filled {
-            self.set_raw(false)
-        }
-        Some(Ok(count))
+        Some(Ok(()))
     }
+
+    // Some(true) = READ would complete (including a zero-byte Ctrl-D).
+    // None asks the supervisor for another turn, not another input IRQ.
+    // Reuse the per-console line buffer; it is swapped together with a PTY.
+    pub(crate) fn tty_ready(&mut self) -> Result<Option<bool>> {
+        if self.complete {
+            return Ok(Some(true));
+        }
+        let mut budget = 64;
+        if self.raw {
+            if let Some(byte) = self.next_input(&mut budget) {
+                let b = byte?;
+                self.line[0] = b.unwrap_or_default();
+                self.filled = usize::from(b.is_some());
+                self.complete = true;
+            }
+        } else if let Some(result) = self.fill_line(&mut budget) {
+            result?;
+        }
+        Ok((self.complete || budget != 0).then_some(self.complete))
+    }
+
     pub(crate) fn app_write(&mut self, data: &[u8]) {
         if let Some(p) = &self.pty {
             p.borrow_mut().send(data);
@@ -143,6 +172,16 @@ impl Console<'_> {
     // Raw byte stream. Ctrl-D gives a zero-byte read. Keep bytes following
     // it for the next command. No user pointer survives a blocked read.
     pub(crate) fn app_read(&mut self) -> Option<Result<Option<u8>>> {
+        if self.raw && self.complete {
+            let b = (self.filled != 0).then_some(self.line[0]);
+            self.set_raw(true);
+            return Some(Ok(b));
+        }
+        let mut budget = usize::MAX;
+        self.next_input(&mut budget)
+    }
+    fn next_input(&mut self, budget: &mut usize) -> Option<Result<Option<u8>>> {
+        *budget = budget.checked_sub(1)?;
         if let Some(p) = &self.pty {
             return p.borrow_mut().get().map(|b| Ok((b != 4).then_some(b)));
         }
@@ -164,9 +203,10 @@ impl Console<'_> {
                     Some(Key::Backspace) => return Some(Ok(Some(8))),
                     None => (),
                 },
-                idle::Input::Mouse(_) | idle::Input::PointerLost => continue,
+                idle::Input::Mouse(_) | idle::Input::PointerLost => (),
                 idle::Input::Overflow => return Some(Err("input overflow")),
             }
+            *budget = budget.checked_sub(1)?;
         }
     }
     fn write_byte(&mut self, byte: u8) {

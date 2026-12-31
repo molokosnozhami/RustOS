@@ -73,17 +73,20 @@ for bus in "${buses[@]}"; do
     command_line 'resolve cut.test' truncated
     command_line 'resolve silent.test' 'server timeout'
     command_line 'ping -c 1 demo.test' 'seq=1'
-    for mode in hello go eof; do
+    for mode in hello go fragment eof; do
         command_line "fetch $base/$mode" $'\nПривет из RustOS!\n'
     done
-    command_line "fetch https://demo.test/" 'HTTPS unavailable'
-    command_line "fetch $base/secure" 'HTTPS unavailable'
-    command_line "fetch $base/loop" 'redirect limit'
+    command_line "fetch https://demo.test/" 'no trusted clock'
+    command_line "fetch $base/secure" 'no trusted clock'
+    command_line "fetch $base/loop" 'redirect loop'
+    command_line "fetch file:///etc" 'forbidden URL scheme'
+    command_line "fetch $base/dir/../hello | wc -c" $'\n26\n'
     command_line "fetch $base/unknown" 'HTTP 404'
     command_line "fetch $base/bad" 'framing'
     command_line 'echo original > old'
     space
     free=$blocks
+    command_line "fetch -o old $base/bad204" 'framing'
     command_line "fetch -o old $base/short" 'incomplete response'
     printf 'fetch -o old %s/slow\r' "$base" >&"$input"
     sleep 1
@@ -133,7 +136,8 @@ for bus in "${buses[@]}"; do
     output=${VM[0]}
     expect 'RustFS mounted on /'
     command_line "$static" "DNS 10.0.2.2:$port"
-    command_line "fetch -o binary $base/bin"
+    command_line "fetch -o binary $base/bin" '131103 bytes of 131103'
+    [[ $response == *' B/s connect='*' ms first='*' ms'* ]]
     command_line 'sleep 3'
     command_line "stress connected $port" 'PASS 48 connected TCP clients and replies'
     echo "PASS $bus 48 TCP connections in one guest process"

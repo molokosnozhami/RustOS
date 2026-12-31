@@ -20,6 +20,56 @@ pub fn time_ms() -> u64 {
 pub fn sleep_ms(ms: u64) -> i64 {
     unsafe { call(SYS_SLEEP, [ms, 0, 0, 0, 0]) }
 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WaitSource {
+    pub fd: u32,
+    pub event: u32,
+}
+impl WaitSource {
+    pub const fn read(fd: u32) -> Self {
+        Self {
+            fd,
+            event: WAIT_READ as u32,
+        }
+    }
+    pub const fn write(fd: u32) -> Self {
+        Self {
+            fd,
+            event: WAIT_WRITE as u32,
+        }
+    }
+    pub const fn child(pid: u32) -> Self {
+        Self {
+            fd: pid,
+            event: WAIT_CHILD as u32,
+        }
+    }
+    pub const GUI: Self = Self {
+        fd: 0,
+        event: WAIT_GUI as u32,
+    };
+    pub const CHILD: Self = Self::child(0);
+}
+/// Bit i: source i ready. Zero: absolute deadline (ms). Negative: -errno.
+pub fn wait_any(sources: &[WaitSource], until: u64) -> i64 {
+    unsafe {
+        call(
+            SYS_WAIT_ANY,
+            [
+                sources.as_ptr() as u64,
+                sources.len() as u64,
+                until,
+                WAIT_VERSION,
+                0,
+            ],
+        )
+    }
+}
+/// Interrupt a direct child's in-flight v1 wait, never its next one.
+pub fn wait_cancel(child: u32) -> i64 {
+    unsafe { call(SYS_WAIT_CANCEL, [child as u64, 0, 0, 0, 0]) }
+}
 pub fn write(fd: u32, b: &[u8]) -> i64 {
     unsafe {
         call(
@@ -75,6 +125,37 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 pub fn exec(args: &[u8]) -> i64 {
     unsafe { call(SYS_EXEC, [args.as_ptr() as u64, args.len() as u64, 0, 0, 0]) }
+}
+/// Prepare an explicitly selected Linux image, stopped. Both blocks contain
+/// NUL-terminated strings. Trace requires CAP_ADMIN.
+pub fn prepare_linux(args: &[u8], env: &[u8], batch: u32, trace: bool) -> i64 {
+    unsafe {
+        call(
+            SYS_LINUX_PREPARE,
+            [
+                args.as_ptr() as u64,
+                args.len() as u64,
+                env.as_ptr() as u64,
+                env.len() as u64,
+                batch as u64 | ((trace as u64) << 32),
+            ],
+        )
+    }
+}
+/// Replace this image with a Linux program. Returns only on failure.
+pub fn exec_linux(args: &[u8], env: &[u8]) -> i64 {
+    unsafe {
+        call(
+            SYS_LINUX_EXEC,
+            [
+                args.as_ptr() as u64,
+                args.len() as u64,
+                env.as_ptr() as u64,
+                env.len() as u64,
+                0,
+            ],
+        )
+    }
 }
 pub fn dup(fd: u32) -> i64 {
     unsafe { call(SYS_DUP, [fd as u64, 0, 0, 0, 0]) }
@@ -134,4 +215,58 @@ pub fn rename(p: &str, q: &str) -> i64 {
 /// Before shrinking the heap, drop all references to the released pages.
 pub unsafe fn pages(delta: i64) -> i64 {
     unsafe { call(SYS_PAGES, [delta as u64, 0, 0, 0, 0]) }
+}
+pub fn rights() -> i64 {
+    unsafe { call(SYS_RIGHTS, [0; 5]) }
+}
+pub fn spawn_limited(args: &[u8], mask: u64, path: &str) -> i64 {
+    unsafe {
+        call(
+            SYS_LIMIT,
+            [
+                args.as_ptr() as u64,
+                args.len() as u64,
+                mask,
+                path.as_ptr() as u64,
+                path.len() as u64,
+            ],
+        )
+    }
+}
+pub fn realtime_utc() -> i64 {
+    unsafe { call(SYS_REALTIME, [0; 5]) }
+}
+pub fn random_bytes(dst: &mut [u8]) -> i64 {
+    unsafe { call(SYS_RANDOM, [dst.as_mut_ptr() as u64, dst.len() as u64, 0, 0, 0]) }
+}
+
+pub mod pcm {
+    use super::*;
+    pub const READY: WaitSource = WaitSource { fd: 0, event: WAIT_PCM as u32 };
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct Status {
+        pub played: u64,
+        pub queued: u64,
+        pub free: u64,
+        pub underruns: u64,
+        pub overflows: u64,
+        pub resets: u64,
+        pub volume: u64,
+        pub paused: u64,
+    }
+    fn ctl(op: u64, arg: u64) -> i64 {
+        unsafe { call(SYS_PCM, [op, arg, 0, 0, 0]) }
+    }
+    pub fn query() -> i64 { ctl(PCM_QUERY, 0) }
+    pub fn open() -> i64 { ctl(PCM_OPEN, 0) }
+    pub fn write(frames: &[[i16; 2]]) -> i64 {
+        unsafe { call(SYS_PCM, [PCM_WRITE, frames.as_ptr() as u64, frames.len() as u64, 0, 0]) }
+    }
+    pub fn pause(paused: bool) -> i64 { ctl(PCM_PAUSE, paused as u64) }
+    pub fn reset() -> i64 { ctl(PCM_RESET, 0) }
+    pub fn volume(percent: u8) -> i64 { ctl(PCM_VOLUME, percent as u64) }
+    pub fn status(out: &mut Status) -> i64 { ctl(PCM_STATUS, out as *mut Status as u64) }
+    pub fn drain() -> i64 { ctl(PCM_DRAIN, 0) }
+    pub fn close() -> i64 { ctl(PCM_CLOSE, 0) }
 }

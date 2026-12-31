@@ -133,6 +133,16 @@ impl Pages {
     pub fn new(count: usize) -> Result<Self> {
         Self::acquire(count, 1, END, KERNEL)
     }
+    // The AP mailbox, context, GDT, TSS and stacks must remain identity
+    // mapped even while running a low-address Linux ELF.
+    pub fn ap_stack(count: usize) -> Result<Self> {
+        let start = locked(|s| {
+            let p = s.pool.take_above(count, 1, paging::LINUX_END, END, KERNEL)?;
+            unsafe { core::ptr::write_bytes(p.0 as *mut u8, 0, count * PAGE); }
+            Ok(p)
+        })?;
+        Ok(Self { start, count, owner: KERNEL })
+    }
     pub fn dma(count: usize, align_pages: usize, limit_exclusive: usize) -> Result<Self> {
         Self::acquire(count, align_pages, limit_exclusive, DMA)
     }

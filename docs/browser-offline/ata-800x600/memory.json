@@ -1,0 +1,27 @@
+{
+  "desktop": {
+    "used_KiB": 6323,
+    "free_KiB": 517452,
+    "peak_KiB": 6451
+  },
+  "first_open": {
+    "used_KiB": 6715,
+    "free_KiB": 517060,
+    "peak_KiB": 6843
+  },
+  "seven_tabs": {
+    "used_KiB": 8539,
+    "free_KiB": 515236,
+    "peak_KiB": 9147
+  },
+  "after_close": {
+    "used_KiB": 6323,
+    "free_KiB": 517452,
+    "peak_KiB": 9147
+  },
+  "repeat_open": {
+    "used_KiB": 6715,
+    "free_KiB": 517060,
+    "peak_KiB": 9147
+  }
+}

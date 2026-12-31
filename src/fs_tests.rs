@@ -516,7 +516,10 @@ fn large_image_fixture() {
     let base = (1u64 << 32) + 4096;
     let sectors = base
         + if std::env::var_os("RUSTOS_NEAR_FULL").is_some() {
-            WIDE.extra(513usize << 20) as u64 + 2300
+            // The test imports the kernel, all apps (including rustls), and
+            // two instrumented copies of tiles. Its reserve writer still
+            // fills to <24 blocks before verifying actual ENOSPC in guest.
+            WIDE.extra(513usize << 20) as u64 + 6144
         } else {
             1 << 22
         };
@@ -1069,4 +1072,40 @@ fn boot_image_fixtures() {
     let mut bad = normal;
     bad[1000] ^= 1;
     std::fs::write("loader.img", bad).unwrap();
+}
+
+#[test]
+fn bounded_name_scan_filters_restarts_and_rejects_stale_cursor() {
+    for mut v in [fresh(), sized((1u64 << 32) + 3000)] {
+        v.mkdir(b"docs").unwrap();
+        let mut expected = Vec::new();
+        for i in 0..127 {
+            let name = format!("doc{i:03}");
+            v.touch(format!("docs/{name}").as_bytes()).unwrap();
+            expected.push(name.into_bytes());
+            v.touch(format!("outside{i}").as_bytes()).unwrap();
+        }
+        let mut stale = v.start_names(b"/docs").unwrap();
+        assert!(!v.scan_names(&mut stale, |_| {}).unwrap());
+        v.touch(b"unrelated").unwrap();
+        assert_eq!(
+            v.scan_names(&mut stale, |_| panic!("stale entry")),
+            Err("volume changed")
+        );
+        let mut scan = v.start_names(b"/docs").unwrap();
+        let mut names = Vec::new();
+        let mut rounds = 0;
+        loop {
+            let before = names.len();
+            let done = v.scan_names(&mut scan, |n| names.push(n.to_vec())).unwrap();
+            assert!(names.len() - before <= 42);
+            rounds += 1;
+            assert!(rounds <= 260, "cursor failed to advance");
+            if done {
+                break;
+            }
+        }
+        names.sort();
+        assert_eq!(names, expected);
+    }
 }

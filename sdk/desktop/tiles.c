@@ -1,5 +1,5 @@
 #include "gui.h"
-#include "http.h"
+#include "download.h"
 
 static int role, light, ru, speed, depth, modal, hot, done, dirty = 1, focused;
 static int small, native;
@@ -12,6 +12,7 @@ static void status(const char *msg) {
 }
 static void result(int r) {
     status(r >= 0               ? "Готово"
+           : r == -EACCES       ? "Доступ запрещён"
            : r == -ENOMEM       ? "Недостаточно памяти"
            : r == -EBUSY        ? "Файл занят или защищён точкой"
            : r == -EUNCONFIRMED ? "Запись не подтверждена. Перезагрузите"
@@ -99,7 +100,10 @@ static int textkey(Event e, char *s, int cap) {
     return 0;
 }
 static int click(Event e) { return e.t == BUTTON && (e.c & 1) && !(e.e & 1); }
+static void file_event(Event e);
+#include "picker.h"
 #include "edit.h"
+#include "viewer.h"
 #include "files.h"
 #include "recover.h"
 #include "utilities.h"
@@ -145,6 +149,8 @@ static void answer(Event e) {
             dismiss();
     } else if (k == RESTORE || k == DROP)
         recovery_action(k);
+    else if (k == FINDTEXT && role == FILES)
+        find_name();
     else if (k == FINDTEXT)
         search();
     else if (k == KILLPROC) {
@@ -154,6 +160,10 @@ static void answer(Event e) {
 }
 static void update(Event e) {
     dirty = 1;
+    if (role == WEB && e.t == DOWNLOAD_PICKED) {
+        web_event(e);
+        return;
+    }
     if (e.t == CLOSE) {
         if (role == WEB)
             web_cancel();
@@ -165,7 +175,11 @@ static void update(Event e) {
         return;
     }
     if (e.t == SIZE) {
-        if (!surface(e.a, e.b)) {
+        if (role == WEB && !br_surface(e.a,e.b)) {
+            status("Нет памяти. Уменьшите фрейм");
+            return;
+        }
+        if (role != WEB && !surface(e.a, e.b)) {
             call(SYS_EXIT, ENOMEM, 0, 0, 0, 0);
             return;
         }
@@ -182,14 +196,20 @@ static void update(Event e) {
         return;
     if (e.t == FOCUS) {
         focused = e.a;
+        if (role == WEB && tab && !focused) tab->dragging=0;
         dirty = role == EDIT;
         return;
     }
     if (e.t == OVERFLOW) {
+        if (role == WEB && tab) tab->dragging=0;
         status("Очередь ввода переполнена");
         return;
     }
-    if (e.t == UPKEY || !W || (e.t == MOVE && !(role == EDIT && (e.c & 1)))) {
+    if (role == WEB && !W && e.t == KEY && (e.a == 1 || ((e.c & CTRL) && e.a == 17))) {
+        web_event(e);  // even a failed initial surface cannot block Stop / Close Tab
+        return;
+    }
+    if (e.t == UPKEY || !W || (e.t == MOVE && !((role == EDIT || role == WEB) && (e.c & 1)))) {
         dirty = 0;
         return;
     }
@@ -199,7 +219,12 @@ static void update(Event e) {
         answer(e);
         return;
     }
+    if (picker_input(e))
+        return;
     switch (role) {
+    case VIEWER:
+        viewer_event(e);
+        break;
     case RECOVER:
         recovery_event(e);
         break;
@@ -221,13 +246,19 @@ static void update(Event e) {
     }
 }
 static void paint(void) {
-    fill(0, 0, W, H, t.bg);
+    if (role != WEB) fill(0, 0, W, H, t.bg);
     switch (role) {
+    case VIEWER:
+        viewer_draw();
+        break;
     case RECOVER:
         recovery_draw();
         break;
     case FILES:
-        file_draw();
+        if (pick_name)
+            picker_panel();
+        else
+            file_draw();
         break;
     case EDIT:
         edit_draw();
@@ -244,36 +275,53 @@ static void paint(void) {
     }
     if (modal)
         modal_draw();
-    publish(0, 0, W, H);
+    int sent;
+    if (role == WEB && tab && tab->scroll_log && !tab->ready_log && tab->first_log &&
+        !b_busy(tab) && b_bottom()>b_top())
+        sent=publish(0,b_top(),W,b_bottom()-b_top());
+    else sent=publish(0, 0, W, H);
+    if (role == WEB && sent>=0) web_painted();
     dirty = 0;
 }
 int app_main(int argc, char **argv, char **env) {
     (void)env;
-    if (argc == 3 && argv[1][0] == 'g')
-        return web_fetch(argv[2]);
-    if (argc < 3 || argv[1][0] < '0' || argv[1][0] > '8')
+    if (argc < 3 || argv[1][0] < '0' || argv[1][0] > '9')
         return 1;
     role = argv[1][0] - '0';
-    if (title(names[role]) < 0)
+    picker_start(argv[2]);
+    if (title(pick_download ? "Сохранить загрузку" : picking == '=' ? "Сохранить копию"
+              : picking == '~' ? "Открыть в браузере"
+              : picking == '^' ? "Открыть для чтения"
+              : picking == '?' ? "Открыть в редакторе" : names[role]) < 0)
         return fail("Open from RustOS desktop\n");
     if (role == FILES)
         copystr(path, "/", 512);
+    if (role == VIEWER) {
+        int r = viewer_open(argv[2]);
+        if (r < 0)
+            return -r;
+    }
     if (role == EDIT) {
         int r = edit_open(argv[2]);
         if (r < 0)
             return -r;
     }
     if (role == WEB)
-        copystr(url, "http://10.0.2.2:8080/hello", 512);
+        web_init(argv[2]);
     if (role == HANG)
         for (;;)
             __asm__ volatile("pause");
     while (!done) {
-        Event e;
-        if (gui(21, 0, &e, 0, timer ? timer : UINT64_MAX) < 0)
+        Event e = {0};
+        if (role == WEB) {
+            if(web_wait(&e)<0) { web_cancel(); return 1; }
+        } else if (gui(21, 0, &e, 0, timer ? timer : UINT64_MAX) < 0)
             return 1;
         timer = 0;
-        update(e);
+        if (e.t) update(e);
+        // No stale pointer survives a GUI event: close/cancel are delivered
+        // before rebuilding readiness against the current tabs and handles.
+        if (role == WEB && !done) web_service();
         if (done)
             break;
         if (role == EDIT) {
@@ -282,8 +330,8 @@ int app_main(int argc, char **argv, char **env) {
         }
         if (W && dirty)
             paint();
-        if ((role == TASKS && !modal) || busy || loading)
-            timer = time_ms() + (busy ? 10 : loading ? 50 : 1000);
+        if ((role == TASKS && !modal) || busy)
+            timer = time_ms() + (busy ? 10 : 1000);
     }
     return 0;
 }

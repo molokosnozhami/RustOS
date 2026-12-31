@@ -412,6 +412,9 @@ impl Socket {
         let next = with(|n| n.accept(self.0))?;
         Ok(Self(core::mem::replace(&mut self.0, next)))
     }
+    pub fn readable_or_writable(&self, event: u64) -> Result {
+        with(|n| n.control(self.0, 3, event, 0))
+    }
     pub fn control(&self, f: idle::Frame) -> Result {
         with(|n| n.control(self.0, f.rdi, f.rdx, f.r10))
     }

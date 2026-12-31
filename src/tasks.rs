@@ -22,6 +22,7 @@ unsafe extern "C" {
 }
 pub mod apps;
 mod elf;
+mod pcm;
 mod table;
 use memory::Owned;
 use table::{Links, Queue, Table};
@@ -250,12 +251,14 @@ pub enum Signal {
 // Only runnable tasks are rotated. Timers and disk requests have their own
 // queues. Waiting for an event or a child needs no polling.
 struct Scheduler {
+    pcm: pcm::Device,
     procs: Table,
     ready: Queue,
     timers: Queue,
     files: Queue,
     requests: Queue,
     parked: Queue,
+    io_deadline: u64,
     external: usize,
     reap_spools: bool,
     pending: table::Pending,
@@ -281,11 +284,13 @@ impl Scheduler {
     const fn new() -> Self {
         Self {
             procs: Table::new(),
+            pcm: pcm::Device::new(),
             ready: Queue::new(),
             timers: Queue::new(),
             files: Queue::new(),
             requests: Queue::new(),
             parked: Queue::new(),
+            io_deadline: u64::MAX,
             external: 0,
             reap_spools: false,
             pending: table::Pending::new(),
@@ -321,7 +326,10 @@ impl Scheduler {
         match p.task.state {
             State::Ready => self.ready.push(&mut self.procs, pid),
             State::Sleep(until) => self.timers.sleep(&mut self.procs, pid, until),
-            State::Park => self.parked.push(&mut self.procs, pid),
+            State::Park => {
+                self.io_deadline = self.io_deadline.min(apps::io_deadline(p.task.ctx.regs));
+                self.parked.push(&mut self.procs, pid);
+            }
             State::Request => self.requests.push(&mut self.procs, pid),
             State::File => self.files.push(&mut self.procs, pid),
             State::Wait(_) | State::Event | State::Running(_) => (),
@@ -329,6 +337,7 @@ impl Scheduler {
     }
     // Retry blocked I/O only on progress (including closing the last end).
     fn notify_io(&mut self) {
+        self.io_deadline = u64::MAX;
         while let Some(id) = self.parked.pop(&mut self.procs) {
             self.procs[id].task.state = State::Request;
             self.enqueue(id);
@@ -379,6 +388,7 @@ impl Scheduler {
     fn finish(&mut self, pid: u32, code: u8) {
         // Never free a page table still installed on another CPU.
         self.revoke(pid);
+        let _ = self.pcm.release(pid);
         self.unlink(pid);
         let p = &self.procs[pid];
         let status = Exit {
@@ -389,6 +399,7 @@ impl Scheduler {
         };
         let children = p.children;
         let external = p.program == NAMES.len();
+        let owned_workers = p.resources.app.as_ref().is_some_and(|a| a.browser());
         let orphan = p.parent == SHELL && p.resources.app.as_ref().is_some_and(|a| a.batch != 0);
         self.reap_spools |= p.resources.app.as_ref().is_some_and(|a| a.spooling);
         if p.unread != 0 {
@@ -405,11 +416,20 @@ impl Scheduler {
         self.procs.remove(pid);
         self.notify_io();
         if children != 0 {
-            self.procs.visit_mut(|child| {
+            let mut id = self.procs.first;
+            while id != 0 {
+                let child = &mut self.procs[id];
+                let next = child.order.next;
                 if child.parent == pid {
                     child.parent = SHELL;
+                    if owned_workers {
+                        // Do not remove siblings while kill_frame or GROUP is
+                        // traversing the table. Revoke and queue for clean exit.
+                        let _ = self.signal(id, Signal::Term);
+                    }
                 }
-            });
+                id = next;
+            }
         }
         let mut consumed = false;
         if status.parent != SHELL {
@@ -629,9 +649,21 @@ impl Scheduler {
     }
     fn complete(&mut self, i: u32, addr: u64) {
         let p = &mut self.procs[i];
-        match p.task.ctx.regs.vector {
+        let f = &mut p.task.ctx.regs;
+        if f.rsp >= 1 << 47 || f.rip >= 1 << 47 {
+            // A noncanonical stack on entry must never fault IRETQ at CPL0.
+            self.finish(i, 139);
+            return;
+        }
+        match f.vector {
             32..48 | smp::RESCHEDULE => (),
-            128 if p.resources.app.is_some() => p.task.state = State::Request,
+            128 | 129 if p.resources.app.is_some() => {
+                if (f.vector == 129) != p.resources.space.linux() {
+                    f.rax = apps::abi::ENOSYS.wrapping_neg();
+                } else {
+                    p.task.state = State::Request;
+                }
+            }
             128 => self.syscall(i),
             _ => self.exception(i, addr),
         }
@@ -660,6 +692,38 @@ impl Scheduler {
             if let Some((pid, addr)) = self.reclaim(lane, false) {
                 self.complete(pid, addr);
                 progress = true;
+            }
+        }
+        // Only the PCM owner waiting for space needs a timer retry. No
+        // device service from IRQ, and do not wake other parked processes.
+        if let Some(pid) = self.pcm.wake(now) {
+            let t = &self.procs[pid].task;
+            if t.state == State::Park && t.ctx.regs.rax == apps::abi::SYS_WAIT_ANY {
+                self.unlink(pid);
+                self.procs[pid].task.state = State::Request;
+                self.enqueue(pid);
+                progress = true;
+            }
+        }
+        // An early stale minimum (stop/kill) costs one scan. Do not retry
+        // unrelated requests on each PIT tick or each network maintenance pass.
+        let ms = now * TICK_MS;
+        if ms >= self.io_deadline {
+            self.io_deadline = u64::MAX;
+            let mut id = self.parked.head;
+            while id != 0 {
+                let t = &self.procs[id].task;
+                let next = t.links.as_ref().unwrap().next;
+                let deadline = apps::io_deadline(t.ctx.regs);
+                if ms >= deadline {
+                    self.unlink(id);
+                    self.procs[id].task.state = State::Request;
+                    self.enqueue(id);
+                    progress = true;
+                } else {
+                    self.io_deadline = self.io_deadline.min(deadline);
+                }
+                id = next;
             }
         }
         while self.due(now) {
@@ -697,10 +761,14 @@ impl Scheduler {
         smp::bsp_slice();
         let p = &mut self.procs[i];
         let ctx = &mut p.task.ctx;
-        let addr = p
-            .resources
-            .space
-            .with_active(|_| unsafe { idle::enter_user(ctx) });
+        let space = &mut p.resources.space;
+        let addr = if space.linux() {
+            let (returned, addr) = unsafe { memory::paging::enter_linux(space.root(), *ctx) };
+            *ctx = returned;
+            addr
+        } else {
+            space.with_active(|_| unsafe { idle::enter_user(ctx) })
+        };
         let v = ctx.regs.vector;
         if (32..48).contains(&v) {
             unsafe { idle::irq(v, true) }

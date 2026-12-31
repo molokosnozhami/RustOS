@@ -1,0 +1,91 @@
+RustOS stage 2 | RustFS /boot/kernel.elf
+pci storage controller 01:06:01 vendor=8086 device=2922
+RustOS x86_64 | BIOS
+pci storage controller 01:06:01 vendor=8086 device=2922
+VBE ready
+SMP online=1
+SATA/AHCI - verified 512 bytes at LBA 1
+RustFS mounted on /
+desktop idle KiB=1863 free=521908 peak_KiB=1863 ticks=5 idle=0 frames=0 pixels=0 pointer=0,0 swaps=0
+desktop VBE 1024x768x32 mouse=4 VRAM=3072 KiB
+desktop ready KiB=8187 free=515584 peak_KiB=8187 ticks=117 idle=91 frames=2 pixels=1259800 pointer=512,384 swaps=0
+desktop sample KiB=8187 free=515584 peak_KiB=8187 ticks=142 idle=116 frames=2 pixels=1259800 pointer=512,384 swaps=0
+Browser: first ms=60
+Browser: ready ms=60
+desktop sample KiB=8635 free=515136 peak_KiB=8635 ticks=244 idle=178 frames=11 pixels=7010058 pointer=512,384 swaps=0
+Browser: state help:index.html pos=0 tabs=1
+Browser: first ms=30
+Browser: ready ms=30
+Browser: anchor pos=1788
+Browser: state help:files.html#copy pos=816 tabs=1
+Browser: history pos=0
+Browser: history pos=587
+Browser: history pos=0
+Browser: find pos=2030
+Browser: scroll ms=20
+Browser: state help:files.html pos=587 tabs=1
+Browser: first ms=10
+Browser: ready ms=10
+Browser: history pos=587
+Browser: first ms=10
+Browser: ready ms=10
+Browser: state help:files.html pos=587 tabs=1
+Browser: scroll ms=10
+Browser: scroll ms=10
+Browser: find pos=2030
+Browser: first ms=70
+Browser: ready ms=70
+Browser: state help:index.html pos=0 tabs=2
+Browser: state help:files.html pos=587 tabs=2
+Browser: copied bytes=19
+window exit 7 code=137
+Browser: bookmark added
+Browser: bookmarks=1
+Browser: first ms=0
+Browser: ready ms=0
+Browser: first ms=0
+Browser: ready ms=0
+Browser: first ms=0
+Browser: ready ms=0
+Browser: first ms=10
+Browser: ready ms=10
+Browser: first ms=0
+Browser: ready ms=0
+Browser: first ms=0
+Browser: ready ms=0
+Browser: state help:index.html pos=0 tabs=7
+desktop sample KiB=11775 free=511996 peak_KiB=12155 ticks=1157 idle=635 frames=134 pixels=70083717 pointer=512,384 swaps=0
+Browser: state help:files.html pos=587 tabs=1
+Browser: state help:files.html pos=587 tabs=1
+Browser: state help:files.html pos=587 tabs=1
+window exit 6 code=0
+desktop sample KiB=8187 free=515584 peak_KiB=12155 ticks=1326 idle=786 frames=149 pixels=72683663 pointer=512,384 swaps=0
+Browser: first ms=40
+Browser: ready ms=40
+desktop sample KiB=8635 free=515136 peak_KiB=12155 ticks=1375 idle=819 frames=151 pixels=73592712 pointer=512,384 swaps=0
+window exit 10 code=0
+Browser: first ms=40
+Browser: ready ms=50
+Browser: find pos=16768
+Browser: state local:/example.html pos=14815 tabs=1
+Browser: state local:/example.html pos=14815 tabs=1
+Browser: state local:/example.html pos=14815 tabs=1
+Browser: find pos=16785
+Browser: find pos=16814
+Browser: find pos=16785
+Browser: find pos=16814
+window exit 11 code=0
+window exit 4 code=0
+desktop closing KiB=6883 free=516888 peak_KiB=12155 ticks=1983 idle=1235 frames=223 pixels=109470516 pointer=512,384 swaps=0
+Shell release 1
+RustOS /bin/sh | help | F2 EN/RU | simple: rescue
+rustos$ mem -v
+BIOS usable RAM: 523771 KiB
+Free: 521612 KiB
+Used incl. low reserve: 2159 KiB
+tasks=1 handles=3 statuses=0 free=130403 tables=17 heap=14048 B
+rustos$ net stats
+rx packets=0 bytes=0 tx packets=0 bytes=0
+ICMP errors=0 last type/code=0/0
+rx drops/errors=0 tx busy=0 refused=0 sockets=0 memory=0 KiB peak=0 KiB
+rustos$

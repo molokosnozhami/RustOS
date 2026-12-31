@@ -261,6 +261,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     let apps = [
                         "hello", "count", "copy", "box", "sh", "net", "startx", "tiles", "pixels",
+                        "raster", "play", "sound",
                     ];
                     let count = if mode == "--base-copy" { 3 } else { apps.len() };
                     if mode == "--apps-copy" {

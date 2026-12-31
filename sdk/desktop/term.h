@@ -201,7 +201,7 @@ static int termkey(Term *p, int id, Event e) {
         return 0;
     }
     if ((mod & CTRL) && (mod & SHIFT) && code == 47)
-        n = gui(17, 0, b, sizeof b, 0);
+        n = gui(17, 0, b, sizeof b, 1);
     else if (ch)
         n = encode(ch, b);
     else {

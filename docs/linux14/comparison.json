@@ -1,0 +1,418 @@
+{
+  "sata": {
+    "binaries": {
+      "linux-hello": {
+        "linux": "c2905be1a5eb1f67aa070cd20555f8694baa727c34e2051833ffa8301d38889e",
+        "rustfs": "c2905be1a5eb1f67aa070cd20555f8694baa727c34e2051833ffa8301d38889e"
+      },
+      "linux-filter": {
+        "linux": "37588f43d34e1da653773dfcbf6f461386b5c9c5ce739bf8b1f810d188a3c205",
+        "rustfs": "37588f43d34e1da653773dfcbf6f461386b5c9c5ce739bf8b1f810d188a3c205"
+      },
+      "linux-files": {
+        "linux": "076460408f90a82667ae619e696c3166fd3b757db46558aca0c682805d00dec5",
+        "rustfs": "076460408f90a82667ae619e696c3166fd3b757db46558aca0c682805d00dec5"
+      },
+      "linux-cat": {
+        "linux": "5f46acd9fa4827f9bd724c3d1834f5a453bc28afcbbfce213490b84aae7936cc",
+        "rustfs": "5f46acd9fa4827f9bd724c3d1834f5a453bc28afcbbfce213490b84aae7936cc"
+      },
+      "other": {
+        "linux": "27d370086fe0d6b355b4e1d0793b353296105d37df429a0ec6db8fd2171d93f0",
+        "rustfs": "27d370086fe0d6b355b4e1d0793b353296105d37df429a0ec6db8fd2171d93f0"
+      },
+      "dynamic": {
+        "linux": "2bdf095d289d1e1d879d6ecaf078631c029a63a834dac4c608f06209944e9dcb",
+        "rustfs": "2bdf095d289d1e1d879d6ecaf078631c029a63a834dac4c608f06209944e9dcb"
+      },
+      "truncated": {
+        "linux": "f91c0f82e732d3a3771f42b7f0ba3faa625eda690f8552d4688b7212d3f9edf7",
+        "rustfs": "f91c0f82e732d3a3771f42b7f0ba3faa625eda690f8552d4688b7212d3f9edf7"
+      }
+    },
+    "wall": {
+      "host_ms": {
+        "cat": [
+          154.71,
+          162.75,
+          169.91,
+          161.52
+        ],
+        "linux /bin/linux-cat": [
+          222.68,
+          234.92,
+          206.11,
+          237.21
+        ]
+      },
+      "median_ms": {
+        "cat": 162.135,
+        "linux /bin/linux-cat": 228.8
+      },
+      "bytes": 524292,
+      "before": "mem -v\nBIOS usable RAM: 523771 KiB\nFree: 521608 KiB\nUsed incl. low reserve: 2163 KiB\ntasks=1 handles=3 statuses=0 free=130402 tables=15 heap=14080 B\nrustos$ ",
+      "after": "mem -v\nBIOS usable RAM: 523771 KiB\nFree: 521608 KiB\nUsed incl. low reserve: 2163 KiB\ntasks=1 handles=3 statuses=0 free=130402 tables=15 heap=14080 B\nrustos$ "
+    },
+    "cases": {
+      "binary": {
+        "status": 0,
+        "out": {
+          "bytes": 261,
+          "sha256": "7078627065e67cd0094ebaba1494505540fff9e927953458c3cda0a4193dc0e8"
+        },
+        "err": {
+          "bytes": 4,
+          "sha256": "2a21c5b3bff0299c0161470468f355e5b4afcf17a5f593ab68394ef7af319cdc"
+        }
+      },
+      "blank": {
+        "status": 0,
+        "out": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "cat": {
+        "status": 0,
+        "out": {
+          "bytes": 287,
+          "sha256": "8e78e42697544c63a2968f32901a65931ffbb44df3b7d9b0c7d99724b15ccef0"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "closed": {
+        "status": 141,
+        "out": "no reader",
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "empty": {
+        "status": 0,
+        "out": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "err": {
+          "bytes": 4,
+          "sha256": "2a21c5b3bff0299c0161470468f355e5b4afcf17a5f593ab68394ef7af319cdc"
+        }
+      },
+      "files": {
+        "status": 0,
+        "out": {
+          "bytes": 4,
+          "sha256": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "hello": {
+        "status": 37,
+        "out": {
+          "bytes": 19,
+          "sha256": "1e455ea515bf7245cd335f8c646c398caca2b0414aeb5d09afa2b39b76c3af19"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "large": {
+        "status": 0,
+        "out": {
+          "bytes": 524292,
+          "sha256": "d90e996e1149164fa63bb4ec456f2949d7dee99f5adba7b26c0f6aacde913547"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "missing": {
+        "status": 1,
+        "out": {
+          "bytes": 26,
+          "sha256": "c60d728f8b8acac4256a0c0fd04653b06b94012c09497f90738a5a6d30b4fe44"
+        },
+        "err": {
+          "bytes": 56,
+          "sha256": "ebbc9be586c12f764061d5843f9535c519fae7bc2c55b9ca0a39cd27655dafa5"
+        }
+      },
+      "slow": {
+        "status": 0,
+        "out": {
+          "bytes": 524292,
+          "sha256": "d90e996e1149164fa63bb4ec456f2949d7dee99f5adba7b26c0f6aacde913547"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "stdin": {
+        "status": 0,
+        "out": {
+          "bytes": 261,
+          "sha256": "3bda5ca89df4f9ece5de0452de3fa5b599c20634476208000d1b3b407434ba66"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "stream": {
+        "status": 0,
+        "out": {
+          "bytes": 524292,
+          "sha256": "14a41d892a593e8ff841ec08d010cc456a9d1387ecd7651cbf1585944bc60d55"
+        },
+        "err": {
+          "bytes": 4,
+          "sha256": "2a21c5b3bff0299c0161470468f355e5b4afcf17a5f593ab68394ef7af319cdc"
+        }
+      },
+      "utf8": {
+        "status": 0,
+        "out": {
+          "bytes": 26,
+          "sha256": "98d2b134ab72e82301cf36cf1ce216c9e4f8a151970430f76fe7b60679b12f11"
+        },
+        "err": {
+          "bytes": 4,
+          "sha256": "2a21c5b3bff0299c0161470468f355e5b4afcf17a5f593ab68394ef7af319cdc"
+        }
+      },
+      "zero": {
+        "status": 0,
+        "out": {
+          "bytes": 1,
+          "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      }
+    }
+  },
+  "ata": {
+    "binaries": {
+      "linux-hello": {
+        "linux": "c2905be1a5eb1f67aa070cd20555f8694baa727c34e2051833ffa8301d38889e",
+        "rustfs": "c2905be1a5eb1f67aa070cd20555f8694baa727c34e2051833ffa8301d38889e"
+      },
+      "linux-filter": {
+        "linux": "37588f43d34e1da653773dfcbf6f461386b5c9c5ce739bf8b1f810d188a3c205",
+        "rustfs": "37588f43d34e1da653773dfcbf6f461386b5c9c5ce739bf8b1f810d188a3c205"
+      },
+      "linux-files": {
+        "linux": "076460408f90a82667ae619e696c3166fd3b757db46558aca0c682805d00dec5",
+        "rustfs": "076460408f90a82667ae619e696c3166fd3b757db46558aca0c682805d00dec5"
+      },
+      "linux-cat": {
+        "linux": "5f46acd9fa4827f9bd724c3d1834f5a453bc28afcbbfce213490b84aae7936cc",
+        "rustfs": "5f46acd9fa4827f9bd724c3d1834f5a453bc28afcbbfce213490b84aae7936cc"
+      },
+      "other": {
+        "linux": "27d370086fe0d6b355b4e1d0793b353296105d37df429a0ec6db8fd2171d93f0",
+        "rustfs": "27d370086fe0d6b355b4e1d0793b353296105d37df429a0ec6db8fd2171d93f0"
+      },
+      "dynamic": {
+        "linux": "2bdf095d289d1e1d879d6ecaf078631c029a63a834dac4c608f06209944e9dcb",
+        "rustfs": "2bdf095d289d1e1d879d6ecaf078631c029a63a834dac4c608f06209944e9dcb"
+      },
+      "truncated": {
+        "linux": "f91c0f82e732d3a3771f42b7f0ba3faa625eda690f8552d4688b7212d3f9edf7",
+        "rustfs": "f91c0f82e732d3a3771f42b7f0ba3faa625eda690f8552d4688b7212d3f9edf7"
+      }
+    },
+    "wall": {
+      "host_ms": {
+        "cat": [
+          311.77,
+          157.98,
+          172.67,
+          177.76
+        ],
+        "linux /bin/linux-cat": [
+          286.61,
+          220.2,
+          239.64,
+          224.91
+        ]
+      },
+      "median_ms": {
+        "cat": 175.21499999999997,
+        "linux /bin/linux-cat": 232.27499999999998
+      },
+      "bytes": 524292,
+      "before": "mem -v\nBIOS usable RAM: 523775 KiB\nFree: 521492 KiB\nUsed incl. low reserve: 2283 KiB\ntasks=1 handles=3 statuses=0 free=130373 tables=15 heap=14080 B\nrustos$ ",
+      "after": "mem -v\nBIOS usable RAM: 523775 KiB\nFree: 521492 KiB\nUsed incl. low reserve: 2283 KiB\ntasks=1 handles=3 statuses=0 free=130373 tables=15 heap=14080 B\nrustos$ "
+    },
+    "cases": {
+      "binary": {
+        "status": 0,
+        "out": {
+          "bytes": 261,
+          "sha256": "7078627065e67cd0094ebaba1494505540fff9e927953458c3cda0a4193dc0e8"
+        },
+        "err": {
+          "bytes": 4,
+          "sha256": "2a21c5b3bff0299c0161470468f355e5b4afcf17a5f593ab68394ef7af319cdc"
+        }
+      },
+      "blank": {
+        "status": 0,
+        "out": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "cat": {
+        "status": 0,
+        "out": {
+          "bytes": 287,
+          "sha256": "8e78e42697544c63a2968f32901a65931ffbb44df3b7d9b0c7d99724b15ccef0"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "closed": {
+        "status": 141,
+        "out": "no reader",
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "empty": {
+        "status": 0,
+        "out": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "err": {
+          "bytes": 4,
+          "sha256": "2a21c5b3bff0299c0161470468f355e5b4afcf17a5f593ab68394ef7af319cdc"
+        }
+      },
+      "files": {
+        "status": 0,
+        "out": {
+          "bytes": 4,
+          "sha256": "3547cb112ac4489af2310c0626cdba6f3097a2ad5a3b42ddd3b59c76c7a079a3"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "hello": {
+        "status": 37,
+        "out": {
+          "bytes": 19,
+          "sha256": "1e455ea515bf7245cd335f8c646c398caca2b0414aeb5d09afa2b39b76c3af19"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "large": {
+        "status": 0,
+        "out": {
+          "bytes": 524292,
+          "sha256": "d90e996e1149164fa63bb4ec456f2949d7dee99f5adba7b26c0f6aacde913547"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "missing": {
+        "status": 1,
+        "out": {
+          "bytes": 26,
+          "sha256": "c60d728f8b8acac4256a0c0fd04653b06b94012c09497f90738a5a6d30b4fe44"
+        },
+        "err": {
+          "bytes": 56,
+          "sha256": "ebbc9be586c12f764061d5843f9535c519fae7bc2c55b9ca0a39cd27655dafa5"
+        }
+      },
+      "slow": {
+        "status": 0,
+        "out": {
+          "bytes": 524292,
+          "sha256": "d90e996e1149164fa63bb4ec456f2949d7dee99f5adba7b26c0f6aacde913547"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "stdin": {
+        "status": 0,
+        "out": {
+          "bytes": 261,
+          "sha256": "3bda5ca89df4f9ece5de0452de3fa5b599c20634476208000d1b3b407434ba66"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      "stream": {
+        "status": 0,
+        "out": {
+          "bytes": 524292,
+          "sha256": "14a41d892a593e8ff841ec08d010cc456a9d1387ecd7651cbf1585944bc60d55"
+        },
+        "err": {
+          "bytes": 4,
+          "sha256": "2a21c5b3bff0299c0161470468f355e5b4afcf17a5f593ab68394ef7af319cdc"
+        }
+      },
+      "utf8": {
+        "status": 0,
+        "out": {
+          "bytes": 26,
+          "sha256": "98d2b134ab72e82301cf36cf1ce216c9e4f8a151970430f76fe7b60679b12f11"
+        },
+        "err": {
+          "bytes": 4,
+          "sha256": "2a21c5b3bff0299c0161470468f355e5b4afcf17a5f593ab68394ef7af319cdc"
+        }
+      },
+      "zero": {
+        "status": 0,
+        "out": {
+          "bytes": 1,
+          "sha256": "01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b"
+        },
+        "err": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      }
+    }
+  }
+}

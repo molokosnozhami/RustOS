@@ -4,8 +4,11 @@
 typedef struct Frame Frame;
 struct Frame {
     Frame *next;
+    Frame *picker_owner;
+    int picker;
+    uint32_t pick_generation;
     int id, type, x, y, w, h, hidden, opened, redraw, cols, rows, tab, tabw, notified;
-    int outline, restore;
+    int outline, restore, desk, visibility;
     char title[96];
     Term *term;
 };
@@ -14,10 +17,34 @@ static Frame *closing, *capture;
 static int split = 38, ratio = 55, ru, light, speed = 2, menu = -1, exiting, full = 1, panel = 1,
            orientation;
 static int mx, my, buttons, dragbar, packets, scanmod, ext, dirty, cursor, visible, mode;
+typedef struct Workspace Workspace;
+struct Workspace {
+    Workspace *next;
+    Frame *selected;
+    int id, split_pct, ratio_pct, horizontal, maximized;
+};
+static Workspace initial = {.split_pct = 38, .ratio_pct = 55};
+static Workspace *spaces = &initial, *unused;
+static int desk, ignore_buttons;
+static unsigned char held[256];
+static Frame *restored;
+static int restoring;
+
+static Frame *local(Frame *a) {
+    while (a && a->desk != desk)
+        a = a->next;
+    return a;
+}
+static Frame *first_visible(void) {
+    for (Frame *a = local(frames); a; a = local(a->next))
+        if (!a->hidden)
+            return a;
+    return 0;
+}
 static unsigned mouse_swaps;
 static int native_w, native_h;
-static int64_t nettime, clockmin, lastmouse, stamp;
-static uint64_t frames_sent, pixels, latency, worst, keys;
+static int64_t nettime, clockmin, lastmouse;
+static uint64_t frames_sent, pixels;
 static NetInfo net;
 static Event damage[24];
 static char notice[96];
@@ -64,6 +91,15 @@ static int send(Frame *a, Event e) {
     return r;
 }
 static void event(Frame *a, int type, int data) { send(a, (Event){type, data, 0, 0, 0, 0, 0, 0}); }
+static void cancel_pointer(void) {
+    if (capture)
+        send(capture, (Event){BUTTON, mx - capture->x - 1, my - capture->y - BAR,
+                              0, 0, buttons, scanmod, 0});
+    if (buttons && (capture || drag || dragbar))
+        ignore_buttons = 1;
+    capture = drag = 0;
+    dragbar = 0;
+}
 static void select_frame(Frame *a) {
     if (a == focus && a && !a->hidden)
         return;
@@ -74,7 +110,13 @@ static void select_frame(Frame *a) {
         panel = 1;
     }
     if (focus != a) {
+        cancel_pointer();
+        // Revoke clipboard/focus before notifying the outgoing client.
+        gui(12, 0, 0, 0, 0);
         event(focus, FOCUS, 0);
+        for (int i = 0; i < 256; i++)
+            if (held[i])
+                held[i] = 2; // swallow repeats and release across the focus boundary
         focus = a;
         if (zoom)
             zoom = a;
@@ -86,15 +128,13 @@ static void select_frame(Frame *a) {
         a->hidden = 0;
     }
 }
+#include "desks.h"
 static void minimize(Frame *a) {
     if (!a)
         return;
     a->hidden = 1;
     zoom = 0;
-    Frame *b = frames;
-    while (b && b->hidden)
-        b = b->next;
-    select_frame(b);
+    select_frame(first_visible());
 }
 static void swap(Frame *a, Frame *b) {
     if (!a || !b || a == b)
@@ -141,12 +181,6 @@ static void memory(const char *name) {
     number(frames_sent);
     print(" pixels=");
     number(pixels);
-    print(" keys=");
-    number(keys);
-    print(" latency_ms=");
-    number(latency);
-    print(" max_ms=");
-    number(worst);
     print(" pointer=");
     number(mx);
     print(",");
@@ -156,6 +190,22 @@ static void memory(const char *name) {
     print("\n");
 }
 static int launch(int type, const char *path) {
+    // Alt+E creates an empty note here, not in an unrestricted editor.
+    char note[32] = "/note-";
+    if (type == EDIT && (!path || !*path)) {
+        int fd = -EEXIST;
+        for (int i = 1; i < 100000 && fd == -EEXIST; i++) {
+            char digits[22];
+            copystr(note + 6, dec(digits + 22, i), sizeof note - 6);
+            fd = open(note, O_CREATE | O_EXCL | O_WRITE);
+        }
+        if (fd < 0) {
+            warn("Не удалось создать заметку");
+            return 0;
+        }
+        close(fd);
+        path = note;
+    }
     Frame **pool = type == TERM ? &free_term : &free_small;
     Frame *a = *pool;
     if (a)
@@ -168,7 +218,7 @@ static int launch(int type, const char *path) {
         }
         a = (Frame *)mem;
     }
-    *a = (Frame){.type = type, .redraw = 1};
+    *a = (Frame){.desk = desk, .type = type, .redraw = 1};
     copystr(a->title, names[type], 96);
     int id;
     if (type == TERM) {
@@ -176,6 +226,10 @@ static int launch(int type, const char *path) {
         *a->term = (Term){0};
         id = gui(8, 0, 0, 0, 0);
         a->opened = 1;
+    } else if (type == PLAYER) {
+        char args[550] = "/bin/play\0-window";
+        copystr(args + 18, path, 512);
+        id = spawn_limited(args, 19 + len(path), CAP_FILE | CAP_NOEXEC | CAP_PCM, path);
     } else if (type == DEMO) {
         const char *prog = path ? path : "/bin/pixels";
         id = spawn(prog, len(prog) + 1);
@@ -183,7 +237,19 @@ static int launch(int type, const char *path) {
         char args[560] = "/bin/tiles";
         args[11] = '0' + type;
         copystr(args + 13, path ? path : "", 512);
-        id = spawn(args, 14 + len(args + 13));
+        if (type == EDIT && args[13])
+            id = spawn_limited(args, 14 + len(args + 13),
+                               CAP_FILE | CAP_REPLACE | CAP_CLIP | CAP_NOEXEC, args + 13);
+        else if (type == VIEWER)
+            id = spawn_limited(args, 14 + len(args + 13),
+                               CAP_NOEXEC | (args[13] ? CAP_FILE : 0), args[13] ? args + 13 : 0);
+        else if (type == WEB)
+            id = spawn_limited(args, 14 + len(args + 13),
+                               CAP_BROWSER | CAP_CLIP | (args[13] ? CAP_FILE : 0), args[13] ? args + 13 : 0);
+        else if (type == TASKS)
+            id = spawn_limited(args, 14, CAP_TASK | CAP_NOEXEC, 0);
+        else
+            id = spawn(args, 14 + len(args + 13));
     }
     if (id < 0) {
         a->next = *pool;
@@ -191,12 +257,19 @@ static int launch(int type, const char *path) {
         warn("Не удалось открыть окно");
         return 0;
     }
+    if (type == FILES && path && (path[0] == '?' || path[0] == '^' || path[0] == '=' || path[0] == '$' || path[0] == '~')) {
+        a->picker = path[0];
+        a->picker_owner = focus;
+    }
     a->id = id;
     Frame **p = &frames;
     while (*p)
         p = &(*p)->next;
     *p = a;
-    select_frame(a);
+    if (restoring)
+        restored = a; // Do not temporarily grant background clients the clipboard.
+    else
+        select_frame(a);
     return 1;
 }
 static void close_frame(Frame *a, int force) {
@@ -209,23 +282,43 @@ static void close_frame(Frame *a, int force) {
 }
 static void reaped(Frame **link, int status) {
     Frame *a = *link;
+    if (status && (a->type == VIEWER || a->type == EDIT))
+        warn("Не удалось открыть документ");
     print("window exit ");
     number(a->id);
     print(" code=");
     number(status);
     print("\n");
     *link = a->next;
+    for (Frame *f = frames; f; f = f->next)
+        if (f->picker_owner == a) {
+            f->picker_owner = 0;
+            // A forced browser exit bypasses its own GUI 62 cleanup.
+            if (f->picker == '$')
+                close_frame(f, 1);
+        }
+    Workspace *w = workspace(a->desk, 0);
+    if (w->selected == a) {
+        w->selected = 0;
+        w->maximized = 0;
+    }
     if (closing == a)
         closing = 0;
     if (a == drag)
         drag = 0;
-    if (a == capture)
+    if (a == capture) {
         capture = 0;
+        ignore_buttons = buttons != 0;
+    }
+    if (a->picker == '$' && a->picker_owner && a->picker_owner->type == WEB)
+        event(a->picker_owner, DOWNLOAD_PICKED, a->pick_generation);
     if (a == zoom)
         zoom = 0;
     if (a == focus) {
+        gui(12, 0, 0, 0, 0);
         focus = 0;
-        select_frame(frames);
+        Frame *owner = a->picker_owner;
+        select_frame(owner && owner->desk == desk ? owner : first_visible());
     }
     Frame **pool = a->term ? &free_term : &free_small;
     a->next = *pool;
@@ -259,7 +352,7 @@ static void reaped(Frame **link, int status) {
         warn("Приложение завершилось с ошибкой");
     full = 1;
 }
-static int shown(Frame *a) { return !a->hidden && (!zoom || a == zoom); }
+static int shown(Frame *a) { return a->desk == desk && !a->hidden && (!zoom || a == zoom); }
 static void layout(void) {
     int n = 0;
     for (Frame *a = frames; a; a = a->next)
@@ -304,6 +397,14 @@ static void layout(void) {
             a->y = orientation ? x : y;
             a->w = orientation ? h : w;
             a->h = orientation ? w : h;
+            if (zoom == a && a->type == PLAYER) {
+                // In fullscreen even the dock belongs to the video. Keep the
+                // same content-origin arithmetic in copy and mouse paths.
+                a->x = -1;
+                a->y = -BAR;
+                a->w = W + 2;
+                a->h = H + BAR + 1;
+            }
             int cw = a->w - 2, ch = a->h - BAR - 1;
             if (a->term)
                 geometry(a->term, cw, ch, a->id);
@@ -322,6 +423,11 @@ static void layout(void) {
         }
 }
 static void decor(Frame *a, int outline) {
+    if (zoom == a && a->type == PLAYER) {
+        a->outline = 0;
+        a->redraw = 1;
+        return;
+    }
     int x = a->x, y = a->y, w = a->w, r = x + w;
     int hot = focus == a;
     U c = hot ? t.accent : t.dim;
@@ -358,11 +464,29 @@ static void dock(void) {
     line(94, y + 19, 98, y + 15, t.dim);
     line(98, y + 15, 102, y + 19, t.dim);
     fill(116, y + 9, 1, 22, t.line);
-    int n = 0;
-    for (Frame *a = frames; a; a = a->next)
+    int n = 0, selected = 0, hidden = 0;
+    for (Frame *a = local(frames); a; a = local(a->next)) {
+        if (a == focus)
+            selected = n;
         n++;
-    int w = min(142, (W - 320) / max(n, 1)), x = 126;
-    for (Frame *a = frames; a; a = a->next) {
+        hidden += a->hidden;
+    }
+    // A bordered, numbered switcher, not a row of color-only indicators.
+    int left = W - 282;
+    border(left, y + 6, 96, 29, t.dim);
+    txt(left + 3, y + 12, "<", t.text);
+    num(left + 12, y + 12, desk + 1, t.text);
+    txt(left + 85, y + 12, ">", t.text);
+    txt(left - 51, y + 12, "_", t.dim);
+    num(left - 40, y + 12, hidden, t.text);
+    // Keep an entire page of clickable tabs around the selected window.
+    int available = W - 466, capacity = max(1, available / 30);
+    int w = min(142, available / clamp(n, 1, capacity)), x = 126;
+    int first = selected / capacity * capacity, i = 0;
+    for (Frame *a = local(frames); a; a = local(a->next), i++) {
+        a->tabw = 0;
+        if (i < first || i >= first + capacity)
+            continue;
         a->tab = x;
         a->tabw = w;
         if (w >= 26) {
@@ -373,15 +497,15 @@ static void dock(void) {
             }
             icon(x + 8, y + 12, a->type, hot ? t.accent : t.dim);
             if (a->hidden)
-                fill(x + 10, y + 32, 11, 1, t.dim);
+                fill(x + 8, y + 32, 14, 2, t.text);
             if (w > 52)
                 label(x + 31, y + 12, names[a->type], x + w - 7, hot ? t.text : t.dim);
         }
         x += w;
     }
     if (until > time_ms()) {
-        fill(118, y + 1, W - 300, 39, t.panel);
-        label(133, y + 12, notice, W - 185, t.warn);
+        fill(118, y + 1, W - 456, 39, t.panel);
+        label(133, y + 12, notice, W - 340, t.warn);
     }
     fill(W - 182, y + 9, 1, 22, t.line);
     txt(W - 165, y + 12, ru ? "RU" : "EN", t.text);
@@ -438,14 +562,6 @@ static void flush(void) {
             canvas[(my + y) * W + mx + x] = saved[y][x];
     dirty = cursor = 0;
     frames_sent++;
-    if (stamp) {
-        int64_t elapsed = time_ms() - stamp;
-        keys++;
-        latency += elapsed;
-        if ((uint64_t)elapsed > worst)
-            worst = elapsed;
-        stamp = 0;
-    }
 }
 
 #include "prefs.h"
@@ -527,6 +643,7 @@ static void bench(void) {
     full = 1;
 }
 #include "install.h"
+#include "workspace.h"
 static void key(int k, int ch, int up) {
     if (wizard) {
         if (!up) install_key(k, ch);
@@ -583,8 +700,21 @@ static void key(int k, int ch, int up) {
             launch(HANG, 0);
         if (k == 19)
             launch(RECOVER, 0);
-        if (k == 15 && frames) {
-            select_frame(focus && focus->next ? focus->next : frames);
+        if (!exiting) {
+            if (k >= 2 && k <= 10)
+                change_workspace(k - 2, scanmod & SHIFT);
+            if (k == 49)
+                new_workspace();
+            if (k == 14)
+                close_workspace();
+            if (k == 73 || k == 81)
+                change_workspace(neighbor(k == 81), scanmod & SHIFT);
+        }
+        if (k == 38 && !exiting)
+            save_workspace();
+        if (k == 15 && local(frames)) {
+            Frame *next = focus ? local(focus->next) : 0;
+            select_frame(next ? next : local(frames));
             return;
         }
         if (k == 62)
@@ -596,12 +726,16 @@ static void key(int k, int ch, int up) {
         if (k == 57)
             orientation = !orientation;
         if (k == 50)
-            swap(focus, frames);
+            swap(focus, local(frames));
         if (k == 75 || k == 77)
             split = clamp(split + (k == 75 ? -4 : 4), 32, 68);
         if (k == 72 || k == 80)
             ratio = clamp(ratio + (k == 72 ? -4 : 4), 32, 68);
         full = 1;
+        return;
+    }
+    if (!up && k == 1 && zoom && zoom->type == PLAYER) {
+        toggle(zoom);
         return;
     }
     if (!focus)
@@ -626,8 +760,14 @@ static void scan(int b) {
         else
             scanmod |= mask;
     } else {
-        if (!up && !(scanmod & ALT) && k != 60 && k != 87 && k != 88 && !stamp)
-            stamp = time_ms();
+        int slot = k + (ext ? 128 : 0);
+        if (held[slot] == 2) {
+            if (up)
+                held[slot] = 0;
+            ext = 0;
+            return;
+        }
+        held[slot] = !up;
         key(k, up ? 0 : translate(k), up);
     }
     ext = 0;
@@ -659,6 +799,10 @@ static void mouse(int b) {
     my = clamp(my - dy * speed / 2, 0, H - 1);
     int old = buttons;
     buttons = q[0] & 7;
+    if (ignore_buttons) {
+        ignore_buttons = buttons != 0;
+        return;
+    }
     int press = (buttons & 1) && !(old & 1), release = !(buttons & 1) && (old & 1);
     Frame *a = hit();
     if (capture) {
@@ -699,13 +843,15 @@ static void mouse(int b) {
     }
     if (drag)
         return;
-    if (press && my >= H - PANEL) {
+    if (press && my >= H - PANEL && !(zoom && zoom->type == PLAYER)) {
         if (mx < 116)
             menu = 0;
+        else if (mx >= W - 282 && mx < W - 186 && !exiting)
+            change_workspace(neighbor(mx >= W - 234), 0);
         else if (mx >= W - 182 && mx < W - 140)
             ru = !ru;
         else
-            for (Frame *p = frames; p; p = p->next)
+            for (Frame *p = local(frames); p; p = local(p->next))
                 if (mx >= p->tab && mx < p->tab + p->tabw) {
                     if (p == focus)
                         minimize(p);
@@ -776,6 +922,9 @@ static void draw(void) {
             decor(a, 1);
         int x = a->x + 1, y = a->y + BAR, w = a->w - 2, h = a->h - BAR - 1;
         if (a->term) {
+            // A restored background shell may produce output before its first layout.
+            if (!a->term->rows)
+                geometry(a->term, 660, 398, a->id);
             char data[4096];
             int n = gui(9, a->id, data, sizeof data, 0);
             int line_only = !a->redraw && !a->term->scroll;
@@ -819,6 +968,11 @@ static void draw(void) {
                 event(a, FOCUS, a == focus);
             }
         }
+        if (a->type == PLAYER && a->visibility != 1 + shown(a)) {
+            Event e = {.t = VISIBILITY, .a = shown(a)};
+            if (!send(a, e))
+                a->visibility = 1 + e.a;
+        }
         if (!shown(a) || !s.w)
             continue;
         int l = a->redraw ? 0 : s.x, r = a->redraw ? 0 : s.y;
@@ -830,7 +984,7 @@ static void draw(void) {
         }
         a->redraw = 0;
     }
-    if (panel)
+    if (panel && !(zoom && zoom->type == PLAYER))
         dock();
     if (wizard && (full || dirty)) draw_install();
     full = panel = 0;
@@ -867,9 +1021,11 @@ int app_main(int argc, char **argv, char **env) {
             if (argv[i][0] == '/')
                 launch(DEMO, argv[i]);
     } else {
-        launch(FILES, 0);
-        launch(EDIT, "/guide.txt");
-        launch(TERM, 0);
+        if (!restore_workspace()) {
+            launch(FILES, 0);
+            launch(EDIT, "/guide.txt");
+            launch(TERM, 0);
+        }
         if (gui(40,0,0,0,0)>0)
             launch(RECOVER,0);
     }
@@ -883,10 +1039,13 @@ int app_main(int argc, char **argv, char **env) {
                 if (drag || dragbar) print("pointer disconnected: drag cancelled\n");
                 if (capture) send(capture, (Event){BUTTON, mx - capture->x - 1, my - capture->y - BAR, 0, 0, buttons, scanmod, 0});
                 capture = 0;
-                buttons = dragbar = 0;
+                ignore_buttons = buttons = dragbar = 0;
                 drag = 0;
                 lastmouse = 0;
             } else if (n == 1024) {
+                cancel_pointer();
+                for (int k = 0; k < 256; k++)
+                    held[k] = 0;
                 scanmod = ext = buttons = dragbar = 0;
                 drag = 0;
                 warn("Переполнение очереди ввода");
@@ -923,11 +1082,43 @@ int app_main(int argc, char **argv, char **env) {
             p = &a->next;
         }
         char req[513];
-        int count = gui(13, 0, req, 512, 0);
+        uint32_t requester = 0;
+        int count = gui(13, 0, req, 512, (uintptr_t)&requester);
         if (count > 0) {
             req[count] = 0;
-            if (req[0] == '/')
-                launch(EDIT, req);
+            if (req[0] == '/' || ((req[0] == ':' || req[0] == '%' || req[0] == '+') && req[1] == '/')) {
+                launch(req[0] == '+' ? PLAYER : req[0] == ':' ? VIEWER : req[0] == '%' ? WEB : EDIT, req + (req[0] != '/'));
+                gui(53, 0, 0, 0, 0);
+            }
+            int save = req[0] == '$' && (count == 1 || count == 5);
+            uint32_t generation = 0;
+            if (save && count == 5)
+                for (int i = 0; i < 4; ++i)
+                    generation |= (uint32_t)(unsigned char)req[1 + i] << (8 * i);
+            if ((count == 1 || save) && focus && (uint32_t)focus->id == requester && !exiting) {
+                if (req[0] == '?' || req[0] == '^' || (req[0] == '~' && focus->type == WEB))
+                    launch(FILES, req);
+                if ((req[0] == '=' && focus->type == EDIT) || (req[0] == '$' && focus->type == WEB)) {
+                    char args[24] = "=", digits[22];
+                    args[0] = req[0];
+                    copystr(args + 1, dec(digits + 22, requester), sizeof args - 1);
+                    if (!launch(FILES, args)) {
+                        if (save)
+                            event(focus, DOWNLOAD_PICKED, generation);
+                    } else {
+                        focus->pick_generation = generation;
+                        if (gui(49, focus->id, (void *)(uintptr_t)generation, save, requester) < 0) {
+                            close_frame(focus, 1);
+                            warn("Документ уже закрыт");
+                        }
+                    }
+                }
+            } else if (save) {
+                // Focus may move after GUI 25 but before the WM reads it.
+                for (Frame *a = frames; a; a = a->next)
+                    if ((uint32_t)a->id == requester && a->type == WEB)
+                        event(a, DOWNLOAD_PICKED, generation);
+            }
             if (req[0] == '!')
                 exiting = 0;
             if (req[0] == '@') {
@@ -941,15 +1132,14 @@ int app_main(int argc, char **argv, char **env) {
             closing = 0;
         else if (!doc)
             break;
-        else if (!closing) {
+        else if (!closing && !capture && !drag && !dragbar) {
+            change_workspace(doc->desk, 0);
             closing = doc;
             select_frame(doc);
             zoom = doc;
             full = 1;
             close_frame(doc, 0);
         }
-        if (stamp && time_ms() - stamp > 200)
-            stamp = 0;
         if (until && time_ms() >= until) {
             until = 0;
             panel = 1;

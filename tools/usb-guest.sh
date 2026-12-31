@@ -2,17 +2,23 @@
 source tools/guest.sh
 source tools/usb-model.sh
 usb_model ohci
-command -v socat >/dev/null || { echo 'socat required for the QEMU monitor'; exit 1; }
 logdir=$(mktemp -d target/usb-logs.XXXXXXXX)
 echo "Evidence: $logdir"
 work=$(mktemp -d target/usb-test.XXXXXXXX)
+# Per-suite FIFOs also work where AF_UNIX is unavailable.
+mkfifo "$work/monitor.in" "$work/monitor.out"
+exec 8<>"$work/monitor.in" 9<>"$work/monitor.out"
+cat <&9 >>"$logdir/hmp" &
+hmp_drain=$!
 cleanup(){
+    kill "$hmp_drain" 2>/dev/null || true
+    wait "$hmp_drain" 2>/dev/null || true
     if [[ -n ${pid:-} ]];then kill "$pid" 2>/dev/null || true;fi
-    rm -f -- "$work/monitor" "$work/stick" "$work/internal" "$work/before" "$work/other" "$work/4k"
+    rm -f -- "$work/monitor.in" "$work/monitor.out" "$work/stick" "$work/internal" "$work/before" "$work/other" "$work/4k"
     rmdir "$work"
 }
 trap cleanup EXIT
-hmp(){ printf '%s\n' "$*" | socat -t .12 - "UNIX-CONNECT:$work/monitor" >>"$logdir/hmp"; }
+hmp(){ printf '%s\n' "$*" >&8; sleep .12; }
 begin(){
     local model=$1 flag=$2
     shift 2
@@ -30,11 +36,12 @@ begin(){
     coproc VM { exec timeout 80s qemu-system-x86_64 -machine "$model" -smp "${cpus:-4}" -m 512M -nic none \
         -drive "file=$work/stick,if=none,id=stick,format=raw" "${topology[@]}" \
         -trace 'enable=ide_sector_*' -trace 'enable=bdrv_co_pwrite*' -trace "enable=blk_co_p*,file=$logdir/$name.trace" \
-        -display none -serial stdio -monitor "unix:$work/monitor,server=on,wait=off" "$@"; }
+        -display none -serial stdio -monitor "pipe:$work/monitor" "$@"; }
     pid=$VM_PID
     input=${VM[1]}
     output=${VM[0]}
-    expect 'BIOS EDD -> RAM seed'
+    # Full-speed USB BIOS can take more than 15s to read the larger seed.
+    prompt_timeout=50 expect 'BIOS EDD -> RAM seed'
     echo "$response" | tee "$logdir/$name.log"
     echo "boot_to_prompt_ms=$(( (${EPOCHREALTIME/./}-stamp)/1000 ))" | tee -a "$logdir/$name.log"
 }

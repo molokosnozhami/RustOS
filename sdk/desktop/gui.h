@@ -6,7 +6,7 @@ typedef uint32_t U;
 typedef struct {
     int t, a, b, c, d, e, f, g;
 } Event;
-enum { SIZE = 1, KEY, UPKEY, BUTTON, CLOSE, FOCUS, MOVE, TIMER, OVERFLOW, PAINT };
+enum { SIZE = 1, KEY, UPKEY, BUTTON, CLOSE, FOCUS, MOVE, TIMER, OVERFLOW, PAINT, DOWNLOAD_PICKED, VISIBILITY };
 enum { SHIFT = 1, CTRL = 2, ALT = 4 };
 enum { CW = 8, LH = 20, BAR = 34, GAP = 8, PANEL = 40 };
 static inline long gui(int op, int id, const void *ptr, size_t n, uint64_t arg) {
@@ -106,15 +106,21 @@ static inline U blend(U a, U b, int alpha) {
     U y = (a & 0xff00) * (16 - alpha) + (b & 0xff00) * alpha;
     return ((x >> 4) & 0xff00ff) | ((y >> 4) & 0xff00);
 }
+static inline int glyph_index12(U ch) {
+    if (ch >= 32 && ch < 127) return ch - 32;
+    if (ch >= 0x410 && ch < 0x450) return ch - 0x410 + 95;
+    if (ch == 0x401) return 159;
+    if (ch == 0x451) return 160;
+    if (ch >= 0x2500 && ch < 0x2580) return ch - 0x2500 + 161;
+    if (ch >= 0xa0 && ch < 0x100) return ch - 0xa0 + 289;
+    for (U i=0; i<sizeof glyph_more/sizeof *glyph_more; ++i)
+        if (ch==glyph_more[i]) return 385+i;
+    return '?' - 32;
+}
 static inline void glyph(int x, int y, U ch, U color) {
     if (x <= -8 || x >= W || y <= -16 || y >= H)
         return;
-    int k = ch >= 32 && ch < 127          ? ch - 32
-            : ch >= 0x410 && ch < 0x450   ? ch - 0x410 + 95
-            : ch == 0x401                 ? 159
-            : ch == 0x451                 ? 160
-            : ch >= 0x2500 && ch < 0x2580 ? ch - 0x2500 + 161
-                                          : '?' - 32;
+    int k = glyph_index12(ch);
     for (int j = max(-y, 0); j < min(H - y, 16); j++)
         for (int i = max(-x, 0); i < min(W - x, 8); i++) {
             int a = (glyphs[k][j * 4 + i / 2] >> (4 * (i & 1))) & 15;
@@ -196,9 +202,9 @@ static inline int copystr(char *d, const char *s, int cap) {
     d[i] = 0;
     return !s[i];
 }
-enum { FILES, EDIT, TERM, TASKS, SETTINGS, WEB, DEMO, HANG, RECOVER };
+enum { FILES, EDIT, TERM, TASKS, SETTINGS, WEB, DEMO, HANG, RECOVER, VIEWER, PLAYER };
 static const char *const names[] = {"Файлы",     "Редактор", "Терминал", "Процессы",
-                                    "Настройки", "HTTP",     "Пиксели",  "Стресс", "Восстановление"};
+                                    "Настройки", "Браузер",     "Пиксели",  "Стресс", "Восстановление", "Чтение", "Видео"};
 static inline void icon(int x, int y, int type, U c) {
     switch (type) {
     case FILES:
@@ -228,6 +234,11 @@ static inline void icon(int x, int y, int type, U c) {
             fill(x + (i == 1 ? 10 : 3), y + 2 + i * 5, 3, 3, c);
         }
         break;
+    case PLAYER:
+        border(x, y + 1, 16, 14, c);
+        for (int i = 0; i < 5; i++)
+            fill(x + i + 6, y + 4 + i, 1, 9 - i * 2, c);
+        break;
     case WEB:
         border(x + 1, y + 2, 14, 12, c);
         fill(x + 2, y + 5, 12, 1, c);
@@ -249,7 +260,7 @@ static inline void scroll(int top, int rows, int count, int y, int h) {
         return;
     int a = max(12, rows * h / count);
     fill(W - 6, y, 3, h, t.line);
-    fill(W - 6, y + (h - a) * clamp(top, 0, count - rows) / (count - rows), 3, a, t.dim);
+    fill(W - 6, y + (int64_t)(h - a) * clamp(top, 0, count - rows) / (count - rows), 3, a, t.dim);
 }
 static inline void field(int x, int y, int w, const char *s) {
     fill(x, y, w, 27, t.term);

@@ -1,0 +1,20 @@
+[package]
+name = "rustos-tls"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+getrandom = { version = "0.2.17", features = ["linux_disable_fallback"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring"] }
+webpki-roots = "1"
+linked_list_allocator = { version = "0.10", default-features = false }
+
+[profile.release]
+opt-level = "s"
+panic = "abort"
+codegen-units = 1
+lto = true

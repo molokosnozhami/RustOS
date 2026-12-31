@@ -1,0 +1,126 @@
+Тестовый диск без обновления ядра — /tmp/rustos14-scmq4bq8/disk.img
+RustOS | 512 MiB | ATA / IDE | Выход из QEMU — Ctrl+A, затем x
+RustOS stage 2 | RustFS /boot/kernel.elf
+pci storage controller 01:01:80 vendor=8086 device=7010
+RustOS x86_64 | BIOS
+pci storage controller 01:01:80 vendor=8086 device=7010
+SMP online=4 AP jobs: 0 0 0
+ATA/IDE - verified 512 bytes at LBA 1
+RustFS mounted on /
+Shell release 1
+RustOS /bin/sh | help | F2 EN/RU | simple: rescue
+rustos$ mem -v
+BIOS usable RAM: 523775 KiB
+Free: 521492 KiB
+Used incl. low reserve: 2283 KiB
+tasks=1 handles=3 statuses=0 free=130373 tables=15 heap=14080 B
+rustos$ cpu
+SMP online=4 AP jobs: 0 0 0
+Ring3 peak=0 parallel_ticks=0
+CPU 0 slices=65 user_ticks=0
+CPU 1 slices=0 user_ticks=0
+CPU 2 slices=0 user_ticks=0
+CPU 3 slices=0 user_ticks=0
+rustos$ export LC_ALL=C
+rustos$ linux /bin/linux-hello start 37
+start
+rustos$ echo $?
+37
+rustos$ sh /matrix
+matrix-finished
+rustos$ linux --trace /bin/linux-cat utf8 > /trace
+linux pid=42 nr=158 name=arch_prctl result=0
+linux pid=42 nr=218 name=set_tid_address result=42
+linux pid=42 nr=2 name=open result=3
+linux pid=42 nr=0 name=read result=26
+linux pid=42 nr=1 name=write result=26
+linux pid=42 nr=0 name=read result=0
+linux pid=42 nr=3 name=close result=0
+linux pid=42 nr=231 name=exit_group result=0
+rustos$ linux --trace /bin/linux-files binary > /tail4
+linux pid=43 nr=9999 name=unknown result=-38
+linux pid=43 nr=1 name=write result=-14
+linux pid=43 nr=3 name=close result=-9
+linux pid=43 nr=257 name=openat result=3
+linux pid=43 nr=5 name=fstat result=0
+linux pid=43 nr=262 name=newfstatat result=0
+linux pid=43 nr=8 name=lseek result=257
+linux pid=43 nr=0 name=read result=4
+linux pid=43 nr=8 name=lseek result=261
+linux pid=43 nr=0 name=read result=0
+linux pid=43 nr=3 name=close result=0
+linux pid=43 nr=0 name=read result=-9
+linux pid=43 nr=1 name=write result=4
+linux pid=43 nr=60 name=exit result=0
+rustos$ echo $?
+0
+rustos$ echo native-alive | wc -c
+13
+rustos$ cat utf8 | linux /bin/linux-filter 2> mixed-err | cat > mixed
+rustos$ linux /bin/linux-cat binary > bg & wait $!; echo $?
+[50] Running linux
+0
+rustos$ linux /bin/linux-cat
+rustos$ echo $?
+130
+rustos$ linux /bin/linux-cat utf8
+Привет, мир! abc
+rustos$ linux /bin/other
+linux: need x86-64
+rustos$ echo $?
+126
+rustos$ echo native-alive | wc -c
+13
+rustos$ linux /bin/dynamic
+linux: dynamic/PIE unsupported
+rustos$ echo $?
+126
+rustos$ echo native-alive | wc -c
+13
+rustos$ linux /bin/truncated
+linux: unsupported ELF
+rustos$ echo $?
+126
+rustos$ echo native-alive | wc -c
+13
+rustos$ /bin/linux-cat
+/bin/linux-cat: unsupported ELF
+rustos$ echo $?
+126
+rustos$ echo native-alive | wc -c
+13
+rustos$ linux /bin/count
+linux: unsupported ELF
+rustos$ echo $?
+126
+rustos$ echo native-alive | wc -c
+13
+rustos$ cat big | wc -c
+524292
+rustos$ linux /bin/linux-cat big | wc -c
+524292
+rustos$ linux /bin/linux-cat big | wc -c
+524292
+rustos$ cat big | wc -c
+524292
+rustos$ cat big | wc -c
+524292
+rustos$ linux /bin/linux-cat big | wc -c
+524292
+rustos$ linux /bin/linux-cat big | wc -c
+524292
+rustos$ cat big | wc -c
+524292
+rustos$ cpu
+SMP online=4 AP jobs: 1148 129 129
+Ring3 peak=1 parallel_ticks=0
+CPU 0 slices=14244 user_ticks=12
+CPU 1 slices=70 user_ticks=0
+CPU 2 slices=17 user_ticks=0
+CPU 3 slices=1 user_ticks=0
+rustos$ mem -v
+BIOS usable RAM: 523775 KiB
+Free: 521492 KiB
+Used incl. low reserve: 2283 KiB
+tasks=1 handles=3 statuses=0 free=130373 tables=15 heap=14080 B
+rustos$

@@ -21,6 +21,24 @@ trap_vectors:
     vector \n
 .endr
 
+# Long-mode SYSCALL sets RCX=user RIP and R11=user RFLAGS but does not
+# change RSP. FMASK has cleared IF, TF, AC, DF. Never push on the caller's
+# stack. GS is swapped back immediately after constructing a normal frame.
+.global linux_entry
+linux_entry:
+    swapgs
+    lfence
+    mov qword ptr gs:[96], rsp
+    mov rsp, qword ptr gs:[88]
+    push 0x23
+    push qword ptr gs:[96]
+    swapgs
+    push r11
+    push 0x2b
+    push rcx
+    push 0
+    push 129
+
 .Lcommon:
     cld
     push rax
@@ -61,10 +79,22 @@ trap_vectors:
     sub rsp, 16
     sgdt [rsp]
     mov rsp, [rsp + 2]
-    mov rsp, [rsp + 64]
+    mov rsp, [rsp + 80]
     mov rdi, [rsp + 512]
     fxsave64 [rdi]
     fxrstor64 [rsp]
+    # Only arch_prctl can install a nonzero base. Save the actual MSR,
+    # even if a segment reload cleared it, and scrub it before kernel Rust.
+    cmp qword ptr [rdi + 688], 0
+    je .Lno_tls
+    mov ecx, 0xc0000100
+    rdmsr
+    mov [rdi + 688], eax
+    mov [rdi + 692], edx
+    xor eax, eax
+    xor edx, edx
+    wrmsr
+.Lno_tls:
     mov ax, 0x10
     mov ds, ax
     mov es, ax
@@ -98,7 +128,7 @@ enter_user:
     sub rsp, 512
     sgdt [rsp]
     mov rax, [rsp + 2]
-    mov [rax + 64], rsp
+    mov [rax + 80], rsp
     fxsave64 [rsp]
     fxrstor64 [rdi]
     mov ax, 0x23
@@ -107,6 +137,14 @@ enter_user:
     xor eax, eax
     mov fs, ax
     mov gs, ax
+    # Loading a null selector can reset FS_BASE. Restore the MSR last.
+    cmp qword ptr [rdi + 688], 0
+    je .Lno_restore_tls
+    mov eax, [rdi + 688]
+    mov edx, [rdi + 692]
+    mov ecx, 0xc0000100
+    wrmsr
+.Lno_restore_tls:
     lea rsp, [rdi + 512]
 .Lrestore:
     pop r15

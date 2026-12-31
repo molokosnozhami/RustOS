@@ -30,7 +30,7 @@ static void context(int at) {
 static const char *tools[] = {
     "echo", "ls",    "pwd",   "mkdir", "touch", "cat",   "mv",     "rm",   "rmdir", "df",
     "mem",  "ps",    "top",   "head",  "tail",  "wc",    "grep",   "less", "more",  "sleep",
-    "true", "false", "clear", "ascii", "env",   "write", "append", "test", "[",     0};
+    "true", "false", "clear", "ascii", "env",   "write", "append", "test", "[", "clock", 0};
 static const char *locals[] = {"cd",   "export",  "unset",  "history", "jobs",     "fg",
                                "bg",   "stop",    "cont",   "wait",    "kill",     "help",
                                "exit", "simple",  "color",  "break",   "continue", "edit",
@@ -183,7 +183,15 @@ static int findpath(const char *cmd, char *buf) {
 static int prepare(Stage *s, int groupid, int envlen) {
     char *cmd = s->args[0], file[513];
     int count = 0, start = 0;
-    if (eq(cmd, "help") || eq(cmd, "jobs") || eq(cmd, "history")) {
+    int linux_abi = eq(cmd, "linux");
+    int trace = linux_abi && s->n > 1 && eq(s->args[1], "--trace");
+    if (linux_abi) {
+        start = 1 + trace;
+        if (s->n <= start || !*s->args[start])
+            return -EINVAL;
+        // Do not prepend a launcher or rewrite argv[0]. A bare name
+        // selects /bin by the same loader rule as native PREPARE.
+    } else if (eq(cmd, "help") || eq(cmd, "jobs") || eq(cmd, "history")) {
         count = pack(packed, 0, sizeof packed, "/bin/sh");
         count = pack(packed, count, sizeof packed, "--snapshot");
         count = pack(packed, count, sizeof packed, cmd);
@@ -212,7 +220,9 @@ static int prepare(Stage *s, int groupid, int envlen) {
         count = pack(packed, count, sizeof packed, s->args[i]);
     if (count < 0 || envlen < 0)
         return -E2BIG;
-    return call(SYS_PREPARE, (uintptr_t)packed, count, (uintptr_t)envbuf, envlen, groupid);
+    if (linux_abi)
+        return prepare_linux(packed, count, envbuf, envlen, groupid, trace);
+    return call(SYS_PREPARE, (uintptr_t)packed, count, (uintptr_t)envbuf, envlen, (uint32_t)groupid);
 }
 static int launch(int ns, int bg, int at) {
     Stage *s = &stages[0];
@@ -235,7 +245,16 @@ static int launch(int ns, int bg, int at) {
         if (child < 0) {
             cancel(j);
             context(at);
-            report(stages[i].args[0], child);
+            if (eq(stages[i].args[0], "linux") && child == -ELINUX_DYNAMIC)
+                fail("linux: dynamic/PIE unsupported\n");
+            else if (eq(stages[i].args[0], "linux") && child == -ELINUX_ARCH)
+                fail("linux: need x86-64\n");
+            else if (eq(stages[i].args[0], "linux") && child == -ELINUX_CPU)
+                fail("linux: CPU lacks SYSCALL\n");
+            else if (eq(stages[i].args[0], "linux") && child == -EINVAL)
+                fail("usage: linux [--trace] PROGRAM [ARG ...]\n");
+            else
+                report(stages[i].args[0], child);
             return child == -ENOENT ? 127 : 126;
         }
         if (!i)

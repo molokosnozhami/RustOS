@@ -6,6 +6,9 @@ const PATH: usize = 512;
 const IO: usize = 8192;
 
 pub(super) fn spool(pid: u32, f: Frame, fs: &mut Fs, c: &Console) -> Sys {
+    if f.rdi == 3 && rights::mask(pid) & CAP_FS == 0 && !gui::download_granted(pid) {
+        return Err(EACCES);
+    }
     let mut storage = [0; IO];
     let data = storage.get_mut(..f.rdx as usize).ok_or(EINVAL)?;
     match f.rdi {
@@ -37,6 +40,7 @@ pub(super) fn spool(pid: u32, f: Frame, fs: &mut Fs, c: &Console) -> Sys {
             match fs.metadata(p) {
                 Ok(_) if f.rdi == 5 => return Err(EEXIST),
                 Ok((id, _, false)) => {
+                    rights::unpinned(id)?;
                     if leased(id, true) {
                         return Err(EBUSY);
                     }
@@ -218,13 +222,39 @@ impl End {
 enum Handle {
     Socket(Shared<crate::net::Socket>),
     Terminal(u8),
+    Diagnostic, // filtered write-only COM1; no terminal input, control or PTY
     Disk(Shared<File>),
     Pipe(Shared<End>),
 }
 pub(super) struct Files {
+    pub rights: rights::Rights,
     slots: Slots<Handle, 120>,
 }
 impl Files {
+    pub(super) fn tty_input(&self, fd: u64) -> bool {
+        matches!(self.handle(fd), Ok(Handle::Terminal(0)))
+    }
+    pub(super) fn ready(&self, fd: u64, event: u64) -> Sys<bool> {
+        match self.handle(fd)? {
+            Handle::Pipe(end) => {
+                let end = end.borrow();
+                if end.read != (event == WAIT_READ) {
+                    return Err(EBADF);
+                }
+                let ring = end.ring.borrow();
+                Ok(if end.read {
+                    ring.len != 0 || !ring.writer
+                } else {
+                    ring.len != CAP || !ring.reader
+                })
+            }
+            Handle::Socket(sock) => match sock.borrow().readable_or_writable(event) {
+                Err(EAGAIN) => Ok(false),
+                result => result.map(|_| true),
+            },
+            _ => Err(EINVAL),
+        }
+    }
     pub fn socket(&mut self, f: Frame) -> Sys {
         if matches!(f.rdi, 0 | 6) {
             let slot = self.slots.reserve().map_err(errno)?;
@@ -245,13 +275,21 @@ impl Files {
         };
         s.borrow().control(f)
     }
-    pub fn new() -> Self {
+    pub fn limited(rights: rights::Rights) -> Self {
         Self {
-            slots: Slots::new(core::array::from_fn(|i| Some(Handle::Terminal(i as u8)))),
+            rights,
+            slots: Slots::new(core::array::from_fn(|i| {
+                if rights.mask & CAP_BROWSER != 0 && matches!(i, 1 | 2) {
+                    Some(Handle::Diagnostic)
+                } else {
+                    (rights.mask & CAP_DEVICE != 0).then_some(Handle::Terminal(i as u8))
+                }
+            })),
         }
     }
     pub fn inherit(&self) -> Self {
         Self {
+            rights: self.rights,
             slots: Slots::new(self.slots.inline.clone()),
         }
     }
@@ -323,6 +361,10 @@ impl Files {
     }
     fn open(&mut self, fs: &mut Fs, path: Path, flags: u64) -> Sys {
         let write = flags & O_WRITE != 0;
+        self.rights.path(path.bytes(), write)?;
+        if flags & O_CREATE != 0 && self.rights.mask & (CAP_CREATE | CAP_FS) == 0 {
+            return Err(EACCES);
+        }
         if flags & !(O_READ | O_WRITE | O_APPEND | O_TRUNC | O_CREATE | O_EXCL) != 0
             || (!write && flags != O_READ)
             || (flags & O_EXCL != 0 && flags & O_CREATE == 0)
@@ -340,6 +382,10 @@ impl Files {
         let fs = system.as_mut().unwrap_or(fs);
         let exists = match fs.metadata(path.bytes()) {
             Ok((id, _, dir)) => {
+                let object = if immutable { id | 1 << 63 } else { id };
+                if self.rights.mask & CAP_FILE != 0 && object != self.rights.object {
+                    return Err(EACCES);
+                }
                 if dir {
                     return Err(EISDIR);
                 }
@@ -406,6 +452,13 @@ impl Files {
                 fs.switch_cwd(old);
                 result?
             }
+            Handle::Diagnostic if !read => {
+                for &b in buf.iter().take(256) {
+                    // In particular, never emit terminal escape sequences.
+                    crate::machine::Serial.write_byte(match b { b'\n' | 32..=126 => b, _ => b'?' });
+                }
+                buf.len().min(256)
+            }
             Handle::Terminal(0) if read => {
                 if buf.is_empty() {
                     return Ok(0);
@@ -416,6 +469,9 @@ impl Files {
                 c.read_tty(buf).ok_or(BLOCKED)?.map_err(errno)?
             }
             Handle::Terminal(1 | 2) if !read => {
+                if buf.is_empty() {
+                    return Ok(0);
+                }
                 if let Some(p) = &c.pty {
                     let n = p.borrow_mut().send(buf);
                     return if n == 0 { Err(BLOCKED) } else { Ok(n as u64) };
@@ -433,6 +489,11 @@ impl Files {
     fn namespace(&self, pid: u32, src: Span, action: Action, fs: &mut Fs) -> Sys {
         let path = Path::fetch(pid, src.addr, src.len)?;
         let p = path.bytes();
+        // Destructive operations are independently gated by authorize().
+        self.rights.path(p, false)?;
+        if matches!(action, Action::List(..)) && self.rights.mask & CAP_FILE != 0 {
+            return Err(EACCES);
+        }
         let mut system = crate::install::for_path(fs, p).map_err(errno)?;
         let immutable = system.is_some();
         if immutable && matches!(action, Action::Modify(..)) {
@@ -441,7 +502,13 @@ impl Files {
         let fs = system.as_mut().unwrap_or(fs);
         let (id, size, dir) = fs.metadata(p).map_err(errno)?;
         let id = if immutable { id | 1 << 63 } else { id };
+        if self.rights.mask & CAP_FILE != 0 && id != self.rights.object {
+            return Err(EACCES);
+        }
         match action {
+            Action::LinuxStat(dest) => {
+                linux::stat(pid, dest, id, size as u64, if dir { 0o040000 } else { 0o100000 })?;
+            }
             Action::Stat(dest) => {
                 let mut out = [0; 24];
                 for (i, v) in [id, size as u64, dir as u64].iter().enumerate() {
@@ -475,12 +542,16 @@ impl Files {
                 if dir {
                     return Err(EISDIR);
                 }
+                rights::unpinned(id)?;
                 self.check_busy(id, true)?;
                 if let Some(dst) = target {
                     let dest = Path::fetch(pid, dst.addr, dst.len)?;
                     match fs.metadata(dest.bytes()) {
                         Ok(_) if no_replace => return Err(EEXIST),
-                        Ok((other, _, _)) => self.check_busy(other, true)?,
+                        Ok((other, _, _)) => {
+                            rights::unpinned(other)?;
+                            self.check_busy(other, true)?;
+                        }
                         Err(crate::fs::MISSING) => (),
                         Err(e) => return Err(errno(e)),
                     }
@@ -498,6 +569,20 @@ impl Files {
                 self.open(fs, Path::fetch(pid, path.addr, path.len)?, flags)
             }
             FileOp::Transfer { fd, buffer, read } => self.transfer(pid, fd, buffer, read, fs, c),
+            FileOp::LinuxFstat(fd, dest) => {
+                let (id, len, kind) = match self.handle(fd)? {
+                    Handle::Disk(file) => {
+                        let file = file.borrow();
+                        let id = file.id | ((file.system as u64) << 63);
+                        (id, file.cursor.len as u64, 0o100000)
+                    }
+                    Handle::Terminal(_) | Handle::Diagnostic => (0, 0, 0o020000),
+                    Handle::Pipe(_) => (0, 0, 0o010000),
+                    Handle::Socket(_) => (0, 0, 0o140000),
+                };
+                linux::stat(pid, dest, id, len, kind)?;
+                Ok(0)
+            }
             FileOp::Seek(fd, offset, origin) => match self.handle(fd)? {
                 Handle::Disk(file) => file.borrow_mut().seek(offset, origin),
                 _ => Err(ESPIPE),
@@ -537,11 +622,25 @@ impl Files {
 }
 
 pub(super) fn leased(id: u64, write: bool) -> bool {
+    conflicts(id, write, None)
+}
+
+pub(super) fn editor_busy(id: u64, pid: u32) -> bool {
+    conflicts(id, true, Some(pid))
+}
+
+fn conflicts(id: u64, write: bool, editor: Option<u32>) -> bool {
     with(|s| {
         let mut busy = false;
         s.procs.visit_mut(|p| {
             if let Some(app) = &p.resources.app {
-                busy |= app.files.conflict(id, write)
+                let grant = &app.files.rights;
+                let protected = grant.mask & (CAP_FILE | CAP_WRITE) == CAP_FILE;
+                busy |= (protected && grant.object == id && write && editor != Some(p.pid))
+                    || app.reservation.as_ref().is_some_and(|r| {
+                        r.id == id && write && (r.editor != 0 || editor.is_none())
+                    })
+                    || app.files.conflict(id, write)
                     || app.doc.as_ref().is_some_and(|doc| doc.id == id)
             }
         });

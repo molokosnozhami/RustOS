@@ -282,12 +282,65 @@ static int viewer(int fd) {
     restore();
     return 0;
 }
+// The displayed RTC is never an implicit trust decision.
+static int clock_command(int argc, char **argv) {
+    const char *opt = argc > 1 ? argv[1] : "";
+    int op = argc == 1 ? 0 : eq(opt, "trust") ? 1 : eq(opt, "revoke") ? 2 : -1;
+    uint64_t value = 0;
+    if (argc == 3 && eq(opt, "set") && len(argv[2]) == 14) {
+        op = 3;
+        for (const char *p = argv[2]; *p; ++p) {
+            if (*p < '0' || *p > '9')
+                return fail("clock: expected UTC YYYYMMDDhhmmss\n");
+            value = value * 10 + (*p - '0');
+        }
+    } else if (argc > 2 || op < 0)
+        return fail("clock [trust | revoke | set YYYYMMDDhhmmss]\n");
+    long stamp = call(SYS_CLOCK_CTL, op, value, 0, 0, 0);
+    if (stamp == -ENODEV)
+        return fail("RTC invalid battery status: UTC untrusted\n");
+    if (stamp == -EIO)
+        return fail("RTC unavailable or invalid date: UTC untrusted\n");
+    if (stamp == -EINVAL)
+        return fail("clock: invalid UTC date (2000..2099)\n");
+    if (stamp < 0)
+        return report("clock", stamp);
+    if (op == 2) {
+        print("UTC untrusted\n");
+        return 0;
+    }
+    char text[] = "0000-00-00 00:00:00 UTC ";
+    for (int i = 18; i >= 0; --i) {
+        if (text[i] != '0')
+            continue;
+        text[i] += stamp % 10;
+        stamp /= 10;
+    }
+    long reason = call(SYS_CLOCK_CTL, 4, 0, 0, 0, 0);
+    print(reason & 256 ? "RTC + manual correction: " : "RTC: ");
+    print(text);
+    int trusted = realtime_utc() >= 0;
+    print(trusted ? "trusted (this boot)" : "untrusted");
+    unsigned char sample[8];
+    print(random_bytes(sample, sizeof sample) == sizeof sample ? " | RNG: RDRAND\n"
+                                                              : " | RNG: unavailable\n");
+    if (!trusted) {
+        const char *why[] = {"not confirmed", "revoked", "rollback or clock drift",
+                             "RTC error", "manual change; confirmation required"};
+        print((reason & 7) < 5 ? why[reason & 7] : "unknown");
+        print(". Check UTC independently before running clock trust.\n");
+    }
+    return op == 1 && !trusted;
+}
+
 int app_main(int argc, char **argv, char **env) {
     if (argc < 2)
         return fail("usage: box command [args]\n");
     argc--;
     argv++;
     char *cmd = argv[0], *p = argc > 1 ? argv[1] : ".";
+    if (eq(cmd, "clock"))
+        return clock_command(argc, argv);
     int screen = tty(1, 0) == 1 && tty(0, 3) > 0;
     color = screen;
     for (int i = 0; env[i]; i++)

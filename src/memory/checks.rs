@@ -82,6 +82,46 @@ fn mappings() -> Result<()> {
     Ok(())
 }
 
+// All copies run under the supervisor CR3. These checks cover isolation,
+// final permissions and rollback, not execution of an ELF in Ring 3.
+fn low_window() -> Result<()> {
+    use super::paging::{kernel_end, LINUX_START, LINUX_END};
+    if kernel_end() > LINUX_START { return Ok(()); }
+    let before = stats();
+    for cap in 0..=4 {
+        let old = locked(|s| {
+            let old = s.pool.floor;
+            s.pool.floor = old.max(s.pool.free.saturating_sub(cap));
+            old
+        });
+        let result = Space::new_linux().and_then(|mut s| {
+            s.map_zero(Virt(LINUX_START), Access::ReadWrite)
+        });
+        locked(|s| s.pool.floor = old);
+        require(result == Err(OOM) && stats().free == before.free && stats().tables == before.tables)?;
+    }
+    let mut a = Space::new_linux()?;
+    let mut b = Space::new_linux()?;
+    let va = Virt(LINUX_START);
+    require(Space::new()?.map_zero(va, Access::ReadWrite).is_err())?;
+    require(a.map_zero(Virt(LINUX_START - PAGE), Access::ReadWrite).is_err())?;
+    require(a.map_zero(Virt(LINUX_END), Access::ReadWrite).is_err())?;
+    require(a.check_user(LOW, 1, false).is_err())?;
+    a.map_zero(va, Access::ReadWrite)?;
+    b.map_zero(va, Access::ReadWrite)?;
+    require(a.private_pages() == 5 && b.private_pages() == 5)?;
+    a.copy_out(va.0, &[7])?;
+    a.protect(va, Access::Execute)?;
+    require(a.copy_out(va.0, &[0]).is_err())?;
+    let mut byte = [0];
+    a.copy_in(va.0, &mut byte)?;
+    require(byte == [7])?;
+    b.copy_in(va.0, &mut byte)?;
+    require(byte == [0])?;
+    a.unmap(va)?;
+    require(a.private_pages() == 3 && a.check_user(va.0, 1, false).is_err())
+}
+
 fn rollback() -> Result<()> {
     let mut space = Space::new()?;
     let before = stats();
@@ -117,6 +157,7 @@ fn run() -> Result<()> {
     drop(fresh);
     patterns()?;
     mappings()?;
+    low_window()?;
     rollback()
 }
 

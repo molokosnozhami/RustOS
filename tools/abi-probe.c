@@ -17,6 +17,10 @@ int app_main(int argc, char **argv, char **envp) {
     bss[7000] = 77;
     initialized = 3;
     if (argc > 1) {
+        if (argv[1][0] == 'p') {
+            CHECK(wait_any(&(WaitSource){1, WAIT_WRITE}, 1, 0) == 1);
+            return write(1, "X", 1) == 1 ? 0 : 1;
+        }
         if (argv[1][0] == 'f') { __asm__ volatile ("ud2"); }
         if (argv[1][0] == 'x') {
             exec("hello\0exec-ok",sizeof("hello\0exec-ok"));
@@ -67,8 +71,27 @@ int app_main(int argc, char **argv, char **envp) {
     const char child[] = "/bin/probe\0child";
     int a = spawn(child,sizeof child), b = spawn(child,sizeof child);
     CHECK(a>0 && b>0 && a!=b && a!=pid());
+    WaitSource events[] = {{a, WAIT_CHILD}, {0, WAIT_CHILD}};
+    CHECK(wait_any(events, 33, 0) == -E2BIG);
+    CHECK(wait_any((void *)-1, 1, 0) == -EFAULT);
+    CHECK(wait_any(&(WaitSource){999, WAIT_READ}, 1, 0) == -EBADF);
+    CHECK(wait_any(&(WaitSource){0, 99}, 1, 0) == -EINVAL);
+    CHECK(wait_any(NULL, 0, start+30) == 0 && time_ms() >= start+30);
+    CHECK(wait_any(events, 1, start+5000) == 1);
+    CHECK(wait_any(events, 2, 0) == 3);
     CHECK(wait(a)==37 && wait(b)==37 && wait(a)==-ECHILD);
     CHECK(time_ms()>=start+30);
+    const char sender[] = "/bin/probe\0pipe", env[] = "PATH=/bin";
+    int child_pid = call(SYS_PREPARE, (uintptr_t)sender, sizeof sender, (uintptr_t)env, sizeof env, 0);
+    CHECK(child_pid > 0);
+    int pipe = call(SYS_CONNECT, 0, child_pid, 0, 0, 0);
+    CHECK(pipe >= 0);
+    WaitSource pair[] = {{pipe, WAIT_READ}, {child_pid, WAIT_CHILD}};
+    CHECK(wait_any(pair, 2, 0) == 0);
+    CHECK(group(child_pid, 2) == 0);
+    CHECK(wait_any(pair, 2, time_ms()+5000) > 0);
+    CHECK(wait(child_pid) == 0 && read(pipe, buf, 1) == 1 && buf[0] == 'X');
+    CHECK(wait_any(pair, 1, 0) == 1 && read(pipe, buf, 1) == 0 && close(pipe) == 0);
     CHECK(initialized==3 && bss[7000]==77);
     CHECK(close(fd)==0 && unlink("/lease")==0);
     CHECK(open("/bin/hello",O_READ)==3); // closed automatically on exit

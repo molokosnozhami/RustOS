@@ -6,9 +6,14 @@ pub(crate) mod abi {
     include!("../../sdk/abi.rs");
 }
 use abi::*;
+mod events;
+pub(super) use events::io_deadline;
 mod files;
 mod gui;
 mod jobs;
+mod linux;
+mod platform;
+mod rights;
 type Fs = Volume<Disk>;
 type Sys<T = u64> = core::result::Result<T, u64>;
 const BLOCKED: u64 = 0; // internal retry, never exposed as errno
@@ -21,6 +26,7 @@ struct Span {
 }
 enum Action {
     Stat(u64),
+    LinuxStat(u64),
     List(u64, Span),
     Modify(Option<Span>, bool),
 }
@@ -28,6 +34,7 @@ enum FileOp {
     Open(Span, u64),
     Transfer { fd: u64, buffer: Span, read: bool },
     Seek(u64, i64, u64),
+    LinuxFstat(u64, u64),
     Close(u64),
     Dup(u64),
     Cwd(Span),
@@ -85,11 +92,15 @@ pub(super) fn writing(id: u64) -> bool {
 pub(super) struct App {
     window: Option<Owned<gui::Window>>,
     doc: Option<Owned<gui::Document>>,
+    reservation: Option<Owned<gui::Target>>,
     session: Option<Owned<gui::Session>>,
     pty: Option<memory::Shared<crate::terminal::Pty>>,
     desk: u32,
     frame: u32,
     pub(super) spooling: bool,
+    next_media_report: u64,
+    linux_trace: bool,
+    clear_tid: u64,
     pub(super) receipt: Option<Owned<table::Receipt>>,
     files: files::Files,
     brk: usize,
@@ -101,6 +112,9 @@ pub(super) struct App {
     staged: bool,
 }
 impl App {
+    pub(super) fn browser(&self) -> bool {
+        self.files.rights.mask & CAP_BROWSER != 0
+    }
     pub fn handles(&self) -> usize {
         self.files.handles()
     }
@@ -142,7 +156,7 @@ fn check(pid: u32, addr: u64, n: u64, write: bool) -> Sys<()> {
 }
 
 fn spawn(fs: &mut Fs, parent: u32, args: &[u8]) -> Result<u32> {
-    start(fs, parent, args, elf::DEFAULT_ENV, None)
+    start(fs, parent, args, elf::DEFAULT_ENV, None, None)
 }
 fn start(
     fs: &mut Fs,
@@ -150,11 +164,15 @@ fn start(
     args: &[u8],
     env: &[u8],
     stage: Option<(u32, u32)>,
+    grant: Option<rights::Rights>,
 ) -> Result<u32> {
-    let (space, ctx) = elf::load(fs, args, env)?;
+    start_profile(fs, parent, args, env, stage, grant, None)
+}
+
+fn process_name(args: &[u8], linux: bool) -> [u8; 32] {
     let mut name = [0u8; 32];
     let path = args.split(|&v| v == 0).next().unwrap();
-    let cmd = if path == b"/bin/box" {
+    let cmd = if !linux && path == b"/bin/box" {
         args[path.len() + 1..].split(|&v| v == 0).next().unwrap()
     } else {
         path.rsplit(|&v| v == b'/').next().unwrap()
@@ -162,8 +180,28 @@ fn start(
     for (out, &b) in name[..31].iter_mut().zip(cmd) {
         *out = if b.is_ascii_graphic() { b } else { b'?' }
     }
-    let files = if parent == SHELL {
-        files::Files::new()
+    name
+}
+
+fn start_profile(
+    fs: &mut Fs,
+    parent: u32,
+    args: &[u8],
+    env: &[u8],
+    stage: Option<(u32, u32)>,
+    grant: Option<rights::Rights>,
+    trace: Option<bool>, // None = native, Some(trace) = explicit Linux
+) -> Result<u32> {
+    let (space, ctx) = if trace.is_some() {
+        elf::load_linux(fs, args, env)?
+    } else {
+        elf::load(fs, args, env)?
+    };
+    let name = process_name(args, trace.is_some());
+    let files = if let Some(rights) = grant {
+        files::Files::limited(rights)
+    } else if parent == SHELL {
+        files::Files::limited(rights::Rights::ROOT)
     } else {
         with(|s| {
             s.procs[parent]
@@ -178,11 +216,15 @@ fn start(
     let mut app = Owned::new(App {
         window: None,
         doc: None,
+        reservation: None,
         session: None,
         pty: None,
         desk: 0,
         frame: 0,
         spooling: false,
+        next_media_report: 0,
+        linux_trace: trace.unwrap_or(false),
+        clear_tid: 0,
         receipt: None,
         files,
         brk: elf::HEAP,
@@ -220,13 +262,22 @@ fn start(
         Ok(pid)
     })
 }
-fn replace(fs: &mut Fs, pid: u32, args: &[u8]) -> Result<()> {
-    let (space, ctx) = elf::load(fs, args, elf::DEFAULT_ENV)?;
+fn replace(fs: &mut Fs, pid: u32, args: &[u8], env: &[u8], linux: bool) -> Result<()> {
+    let (space, ctx) = if linux {
+        elf::load_linux(fs, args, env)?
+    } else {
+        elf::load(fs, args, env)?
+    };
     with(|s| {
+        let _ = s.pcm.release(pid);
         let p = &mut s.procs[pid];
         p.resources.kib = space.private_pages() * 4;
         p.resources.space = space;
-        p.resources.app.as_mut().unwrap().brk = elf::HEAP;
+        let app = p.resources.app.as_mut().unwrap();
+        app.brk = elf::HEAP;
+        if linux {
+            app.name = process_name(args, true);
+        }
         p.task.ctx = ctx;
     });
     Ok(())
@@ -234,12 +285,17 @@ fn replace(fs: &mut Fs, pid: u32, args: &[u8]) -> Result<()> {
 fn pages(pid: u32, delta: i64) -> Sys {
     with(|s| {
         let r = &mut s.procs[pid].resources;
-        let brk = &mut r.app.as_mut().unwrap().brk;
+        let a = r.app.as_mut().unwrap();
+        let limit = if a.files.rights.raster { elf::HEAP + 8 * 1024 * 1024 } else { elf::LIMIT };
+        let brk = &mut a.brk;
         let old = *brk;
         let size = delta.checked_mul(PAGE as i64).ok_or(EINVAL)?;
         let new = old.checked_add_signed(size as isize).ok_or(EINVAL)?;
         if !(elf::HEAP..=elf::LIMIT).contains(&new) {
             return Err(EINVAL);
+        }
+        if new > limit {
+            return Err(ENOMEM);
         }
         for va in (old..new).step_by(PAGE) {
             if let Err(e) = r.space.map_zero(Virt(va), Access::ReadWrite) {
@@ -257,15 +313,56 @@ fn pages(pid: u32, delta: i64) -> Sys {
         Ok(old as u64)
     })
 }
+fn pcm_request(pid: u32, f: Frame) -> Sys {
+    if f.r10 != 0 || f.r8 != 0 || (f.rdi != PCM_WRITE && f.rdx != 0) {
+        return Err(EINVAL);
+    }
+    with(|s| {
+        let device = &mut s.pcm;
+        match f.rdi {
+            PCM_QUERY if f.rsi == 0 => return device.query(),
+            PCM_OPEN if f.rsi == 0 => device.open(pid)?,
+            PCM_CLOSE if f.rsi == 0 => device.release(pid)?,
+            PCM_PAUSE if f.rsi <= 1 => device.owner(pid)?.pause(f.rsi != 0)?,
+            PCM_RESET if f.rsi == 0 => device.owner(pid)?.reset()?,
+            PCM_VOLUME => device.owner(pid)?.volume(f.rsi)?,
+            PCM_DRAIN if f.rsi == 0 => device.owner(pid)?.drain()?,
+            PCM_STATUS => {
+                let data = device.owner(pid)?.status()?.map(u64::to_le_bytes);
+                s.procs[pid].resources.space.copy_out(f.rsi as usize, data.as_flattened())
+                    .map_err(|_| EFAULT)?;
+            }
+            PCM_WRITE => {
+                let space = &s.procs[pid].resources.space;
+                return device.owner(pid)?.write(f.rdx as usize, |buf| {
+                    space.copy_in(f.rsi as usize, buf).map_err(|_| EFAULT)
+                });
+            }
+            _ => return Err(EINVAL),
+        }
+        Ok(0)
+    })
+}
 fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys {
+    let mask = rights::mask(pid);
+    rights::authorize(mask, f)?;
+    // The file dispatcher temporarily detaches the calling App. Never let
+    // it mutate a namespace behind its own outstanding picker pin.
+    if matches!(f.rax, SYS_UNLINK | SYS_RENAME | SYS_REDIRECT | SYS_LINUX_EXEC)
+        || (f.rax == SYS_OPEN && f.rdx & O_WRITE != 0)
+    {
+        if with(|s| s.procs[pid].resources.app.as_ref().unwrap().reservation.is_some()) {
+            return Err(EBUSY);
+        }
+    }
     if matches!(
         f.rax,
-        SYS_SPOOL | SYS_OPEN | SYS_UNLINK | SYS_RENAME | SYS_REDIRECT | SYS_EXEC | SYS_DIRECTORY
+        SYS_SPOOL | SYS_OPEN | SYS_UNLINK | SYS_RENAME | SYS_REDIRECT | SYS_EXEC | SYS_LINUX_EXEC | SYS_DIRECTORY
     ) && with(|s| s.procs[pid].resources.app.as_ref().unwrap().doc.is_some())
     {
         return Err(EBUSY);
     }
-    if f.rax == SYS_EXEC
+    if matches!(f.rax, SYS_EXEC | SYS_LINUX_EXEC)
         && (pid == crate::video::OWNER.load(core::sync::atomic::Ordering::Relaxed)
             || with(|s| {
                 s.procs[pid]
@@ -292,14 +389,20 @@ fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys {
                 | SYS_REDIRECT
                 | SYS_MAINT
                 | SYS_SPAWN
+                | SYS_LIMIT
                 | SYS_EXEC
                 | SYS_PREPARE
+                | SYS_LINUX_PREPARE
+                | SYS_LINUX_EXEC
                 | SYS_GROUP
         )
     {
         return Err(BLOCKED);
     }
     match f.rax {
+        SYS_PCM => pcm_request(pid, f),
+        SYS_WAIT_ANY => events::wait_any(pid, f, c),
+        SYS_WAIT_CANCEL => events::cancel(pid, f),
         SYS_GUI => gui::dispatch(pid, f, fs, c),
         SYS_EXIT => {
             with(|s| s.finish(pid, f.rdi as u8));
@@ -307,6 +410,9 @@ fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys {
         }
         SYS_PID => Ok(pid as u64),
         SYS_TIME => Ok(idle::now() * TICK_MS),
+        SYS_REALTIME => platform::realtime(),
+        SYS_RANDOM => platform::random(pid, f.rdi, f.rsi),
+        SYS_CLOCK_CTL => platform::control(f.rdi, f.rsi),
         SYS_SLEEP => {
             let ticks = f.rdi.clamp(1, 86_400_000).div_ceil(TICK_MS);
             with(|s| s.procs[pid].task.state = State::Sleep(idle::now() + ticks));
@@ -322,7 +428,7 @@ fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys {
                 }
             })
         }
-        SYS_PREPARE => jobs::prepare(pid, f, fs, c),
+        SYS_PREPARE | SYS_LINUX_PREPARE | SYS_LINUX_EXEC => jobs::prepare(pid, f, fs, c),
         SYS_SEED => jobs::seed(pid, f),
         SYS_SPOOL => files::spool(pid, f, fs, c),
         SYS_NET if f.rdi == 0 => {
@@ -378,26 +484,34 @@ fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys {
             Ok(0)
         }
         SYS_PAGES => pages(pid, f.rdi as i64),
-        SYS_SPAWN | SYS_EXEC => {
+        SYS_RIGHTS => Ok(mask),
+        SYS_LIMIT | SYS_SPAWN | SYS_EXEC => {
             let mut args = [0; elf::ARG_BYTES];
             let args = args.get_mut(..f.rsi as usize).ok_or(E2BIG)?;
             input(pid, f.rdi, args)?;
-            if f.rax == SYS_SPAWN {
+            rights::executable(pid, args)?;
+            if f.rax == SYS_LIMIT {
+                rights::limited(pid, f, args, fs)
+            } else if f.rax == SYS_SPAWN {
                 spawn(fs, pid, args).map(u64::from).map_err(errno)
             } else {
-                replace(fs, pid, args).map(|_| 0).map_err(errno)
+                replace(fs, pid, args, elf::DEFAULT_ENV, false).map(|_| 0).map_err(errno)
             }
         }
         _ => {
             // A disk checkpoint can run other tasks but cannot complete a
             // queued syscall. This process stays blocked until we return.
             let op = FileOp::decode(f)?;
-            let mut app = with(|s| s.procs[pid].resources.app.take().unwrap());
-            let result = app.files.dispatch(pid, op, fs, c);
-            with(|s| s.procs[pid].resources.app = Some(app));
-            result
+            file_dispatch(pid, op, fs, c)
         }
     }
+}
+
+fn file_dispatch(pid: u32, op: FileOp, fs: &mut Fs, c: &mut Console) -> Sys {
+    let mut app = with(|s| s.procs[pid].resources.app.take().unwrap());
+    let result = app.files.dispatch(pid, op, fs, c);
+    with(|s| s.procs[pid].resources.app = Some(app));
+    result
 }
 
 // One pending operation per iteration, then a round-robin turn.
@@ -424,7 +538,12 @@ fn request(fs: &mut Fs, c: &mut Console) -> bool {
         p.borrow_mut().swap(c);
         c.pty = pty.clone();
     }
-    let result = dispatch(pid, f, fs, c);
+    let linux = with(|s| s.procs[pid].resources.space.linux());
+    let result = if linux {
+        linux::dispatch(pid, f, fs, c)
+    } else {
+        dispatch(pid, f, fs, c)
+    };
     if let Some(p) = pty {
         c.pty = None;
         p.borrow_mut().swap(c);
@@ -435,7 +554,11 @@ fn request(fs: &mut Fs, c: &mut Console) -> bool {
             return;
         }
         let t = &mut s.procs[pid].task;
-        if result == Err(BLOCKED) {
+        if !linux && f.rax == SYS_WAIT_ANY && result == Err(events::RESCHEDULE) {
+            // Terminal line discipline has more input but exhausted its slice.
+            // Requeue the saved frame at the tail, without returning to user.
+            t.state = State::Request;
+        } else if result == Err(BLOCKED) {
             t.state = State::Park;
         } else {
             if t.state == State::Request {
@@ -449,6 +572,7 @@ fn request(fs: &mut Fs, c: &mut Console) -> bool {
         if crate::video::active()
             && t.state == State::Ready
             && !t.stopped
+            && !linux
             && (f.rax == SYS_GUI
                 || pid == crate::video::OWNER.load(core::sync::atomic::Ordering::Relaxed))
             && s.gui_burst < 48
@@ -461,7 +585,9 @@ fn request(fs: &mut Fs, c: &mut Console) -> bool {
             }
             s.enqueue(pid);
         }
-        if matches!(f.rax, SYS_READ | SYS_WRITE | SYS_CLOSE | SYS_REDIRECT)
+        let changed = if linux { linux::io_change(f.rax) }
+            else { matches!(f.rax, SYS_READ | SYS_WRITE | SYS_CLOSE | SYS_REDIRECT) };
+        if changed
             && result != Err(BLOCKED)
         {
             s.notify_io()
@@ -495,13 +621,14 @@ pub fn run(fs: &mut Fs, c: &mut Console, line: &[u8]) -> Result<(u32, u8)> {
     c.root = pid;
     c.give(pid, true);
     let mut code = None;
+    let mut notified = None;
     while with(|s| s.external != 0) {
         crate::usb::poll();
         if crate::net::poll() {
             with(Scheduler::notify_io);
         }
         gui::service(c);
-        if idle::pending() {
+        if let Some(generation) = idle::pending_generation() {
             if !crate::video::active() && (!interactive || c.foreground != pid) && c.foreground != 0
             {
                 if let Some(key) = idle::group_key() {
@@ -514,7 +641,12 @@ pub fn run(fs: &mut Fs, c: &mut Console, line: &[u8]) -> Result<(u32, u8)> {
                     }
                 }
             }
-            with(Scheduler::notify_io);
+            // Typeahead can sit here for seconds while the foreground job
+            // waits on an unrelated pipe. Deliver each arrival only once.
+            if notified != Some(generation) {
+                notified = Some(generation);
+                with(Scheduler::notify_io);
+            }
         }
         reap_spools(fs, c);
         request(fs, c);

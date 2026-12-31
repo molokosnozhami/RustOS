@@ -8,8 +8,18 @@ use crate::{
 };
 use core::sync::atomic::Ordering::Relaxed;
 
+mod response;
+
 pub(super) struct Window {
+    trace: response::Trace,
+    scan: Option<crate::fs::NameScan>,
     manage: bool,
+    clip_keys: u64, // eligible Ctrl+C/V events in queue from current focus epoch
+    clip_op: u8,    // single use after delivery; cleared on next event read
+    save_picker: u32,
+    download: bool,
+    pick_generation: u32,
+    deferred_pick: bool,
     title: [u8; 96],
     events: [[u32; 8]; 64],
     head: usize,
@@ -23,12 +33,15 @@ pub(super) struct Window {
     close: bool,
 }
 pub(super) struct Session {
+    response: Option<response::Mark>,
     small: bool,
     focus: u32,
     clip: Buffer<u8, 4096>,
+    browser_clip: bool,
     len: usize,
     path: [u8; 512],
     pending: usize,
+    requester: u32,
     pulse: bool,
 }
 fn owner() -> u32 {
@@ -47,6 +60,13 @@ fn window(s: &mut Scheduler, id: u32) -> Sys<&mut Window> {
         return Err(EACCES);
     }
     a.window.as_deref_mut().ok_or(EAGAIN)
+}
+pub(super) fn pending(s: &mut Scheduler, pid: u32) -> Sys<bool> {
+    if owner() == 0 {
+        return Err(ENODEV);
+    }
+    let w = window(s, pid)?;
+    Ok(w.close || w.overflow || w.deferred_pick || w.n != 0)
 }
 fn pulse(s: &mut Scheduler) {
     if let Ok(d) = session(s) {
@@ -95,20 +115,15 @@ pub(super) fn service(c: &mut Console) {
             kill_frame(s, 0, true);
             return true;
         }
-        let now = idle::now() * TICK_MS;
-        let mut cur = s.parked.head;
-        while cur != 0 {
-            let t = &s.procs[cur].task;
-            let f = t.ctx.regs;
-            let next = t.links.as_ref().unwrap().next;
-            if f.rax == SYS_GUI
-                && (now >= f.r8 || (cur == id && (s.procs[id].unread > 0 || ready(s, id))))
-            {
-                s.unlink(cur);
-                s.procs[cur].task.state = State::Request;
-                s.enqueue(cur);
-            }
-            cur = next;
+        let t = &s.procs[id].task;
+        if t.state == State::Park
+            && !t.stopped
+            && t.ctx.regs.rax == SYS_GUI
+            && (s.procs[id].unread > 0 || ready(s, id))
+        {
+            s.unlink(id);
+            s.procs[id].task.state = State::Request;
+            s.enqueue(id);
         }
         false
     });
@@ -170,6 +185,28 @@ fn clock() -> u64 {
     }
 }
 pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys {
+    // A numeric-only, rate-limited diagnostics channel for headless and
+    // GUI measurements. The player never receives a TTY descriptor.
+    if f.rdi == 64 {
+        use core::fmt::Write;
+        if rights::mask(pid) != CAP_FILE | CAP_NOEXEC | CAP_PCM { return Err(EACCES); }
+        if f.rsi != 0 || f.r10 != 192 || f.r8 != 0 { return Err(EINVAL); }
+        let mut counters = [0; 192];
+        input(pid, f.rdx, &mut counters)?;
+        with(|s| -> Sys<()> {
+            let at = &mut app(s, pid)?.next_media_report;
+            let now = idle::now() * TICK_MS;
+            if now < *at { return Err(EAGAIN); }
+            *at = now + 250;
+            Ok(())
+        })?;
+        let _ = write!(crate::Serial, "media pid={pid}");
+        for v in counters.as_chunks::<8>().0 {
+            let _ = write!(crate::Serial, " {}", u64::from_le_bytes(*v));
+        }
+        crate::Serial.write_str("\r\n");
+        return Ok(0);
+    }
     let m = video::mode().ok_or(ENODEV)?;
     let op = f.rdi;
     let id = u32::try_from(f.rsi).map_err(|_| EINVAL)?;
@@ -181,12 +218,15 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
             return Err(EACCES);
         }
         let seat = Owned::new(Session {
+            response: None,
             small: false,
             focus: 0,
+            browser_clip: false,
             clip: Buffer::filled(0).map_err(errno)?,
             len: 0,
             path: [0; 512],
             pending: 0,
+            requester: 0,
             pulse: false,
         })
         .map_err(errno)?;
@@ -240,6 +280,40 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
             Err(e) => Err(errno(e)),
         };
     }
+    // Only the WM pairs a trusted child picker with the exact editor
+    // window that requested it. Replacing the document's process drops
+    // the binding. A second request supersedes the older picker.
+    if op == 49 && pid == owner() {
+        let editor = u32::try_from(arg).map_err(|_| EINVAL)?;
+        return with(|s| {
+            if s.procs.get(id).is_none() || s.procs[id].parent != pid
+                || session(s)?.focus != id || n > 1
+                || (n == 0 && app(s, editor)?.doc.is_none())
+                || (n == 1 && (app(s, editor)?.files.rights.mask & (CAP_NET | CAP_BROWSER) == 0
+                    || app(s, editor)?.reservation.is_some()))
+            {
+                return Err(EACCES);
+            }
+            let w = window(s, editor)?;
+            // A cancellation can arrive between the request and this bind.
+            if n == 1 && (!w.download || w.save_picker != 0 || p != u64::from(w.pick_generation)) {
+                return Err(EACCES);
+            }
+            w.download = n == 1;
+            w.save_picker = id;
+            Ok(0)
+        });
+    }
+    if op == 53 {
+        return with(|s| {
+            let slot = &mut app(s, pid)?.reservation;
+            if slot.as_ref().is_some_and(|r| r.editor != 0) {
+                return Err(EACCES);
+            }
+            *slot = None;
+            Ok(0)
+        });
+    }
     if op == 26 {
         if !with(|s| {
             s.procs[pid].parent == owner()
@@ -264,7 +338,78 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
     }
     if op >= 20 {
         if !with(|s| s.procs[pid].parent == owner()) {
-            return Err(EACCES);
+            // Foreground command in the focused graphical terminal. It
+            // may request only a local player, never act as a WM client.
+            if op != 25 || rights::mask(pid) & CAP_ADMIN == 0 { return Err(EACCES); }
+            if c.pty.is_none() || !c.owns(pid) { return Err(EBUSY); }
+            let mut path = [0; 512];
+            if !(3..512).contains(&n) { return Err(EINVAL); }
+            input(pid, p, &mut path[..n])?;
+            if path[0] != b'+' || !rights::canonical(&path[1..n])
+                || core::str::from_utf8(&path[1..n]).is_err()
+            {
+                return Err(EINVAL);
+            }
+            return with(|s| {
+                let frame = app(s, pid)?.frame;
+                if app(s, pid)?.desk != owner() || frame == 0 { return Err(EBUSY); }
+                let d = session(s)?;
+                if d.focus != frame || d.pending != 0 { return Err(EBUSY); }
+                d.requester = frame;
+                d.path = path;
+                d.pending = n;
+                pulse(s);
+                Ok(0)
+            });
+        }
+        if op == 63 {
+            return bookmarks(pid, id, f, fs, c);
+        }
+        if op == 62 {
+            return download_action(pid, id, fs, c);
+        }
+        if matches!(op, 48 | 50..=52) {
+            return selection(pid, id, f, fs);
+        }
+        if op == 47 || op == 61 {
+            if id == 2 && op == 61 {
+                return with(|s| {
+                    window(s, pid)?.scan = None;
+                    Ok(0)
+                });
+            }
+            // Start (0) or resume (1) a bounded directory scan. Return
+            // the number of names, with bit 8 marking the last batch.
+            let mut scan = match id {
+                0 => {
+                    let mut path = [0; 512];
+                    let path = path.get_mut(..n).ok_or(EINVAL)?;
+                    input(pid, p, path)?;
+                    fs.start_names(path).map_err(errno)?
+                }
+                1 => with(|s| window(s, pid)?.scan.take().ok_or(EINVAL))?,
+                _ => return Err(EINVAL),
+            };
+            let stride = if op == 61 { 72 } else { 56 };
+            let mut names = [0; 42 * 72];
+            let mut count = 0;
+            let end = fs
+                .scan_entries(&mut scan, |name, dir, size| {
+                    let row = &mut names[count * stride..][..stride];
+                    row[..name.len()].copy_from_slice(name);
+                    if stride == 72 {
+                        row[56..64].copy_from_slice(&(dir as u64).to_le_bytes());
+                        row[64..].copy_from_slice(&(size as u64).to_le_bytes());
+                    }
+                    count += 1;
+                })
+                .map_err(errno)?;
+            output(pid, arg, &names[..42 * stride])?;
+            let progress = if op == 61 { fs.scan_percent(&scan) } else { 0 };
+            return with(|s| {
+                window(s, pid)?.scan = (!end).then_some(scan);
+                Ok(count as u64 | ((end as u64) << 8) | (progress << 16))
+            });
         }
         if op == 27 {
             // Return one directory page in one pass, not one scan per name.
@@ -345,6 +490,15 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
             }
             return Ok(0);
         }
+        if op == 60 {
+            if id != 0 || p != 0 || n != 0 || arg > 1 {
+                return Err(EINVAL);
+            }
+            return with(|s| {
+                window(s, pid)?.trace.enable(arg != 0);
+                Ok(0)
+            });
+        }
         if op >= 30 {
             return document(pid, f, fs);
         }
@@ -415,6 +569,7 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
                             }
                         })
                     }
+                    response::copied(op, id, spec, f.r10);
                     return Ok(0);
                 }
             }
@@ -440,6 +595,7 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
                     )?
                 }
             }
+            response::copied(op, id, spec, f.r10);
             Ok(0)
         }
         3 => with(|s| {
@@ -469,20 +625,32 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
             Ok(0)
         }
         6 => {
-            let e = decode(pid, p)?;
+            let mut e = decode(pid, p)?;
             with(|s| {
+                let focused = session(s)?.focus == id;
                 let w = window(s, id)?;
                 if e[0] == 5 {
                     w.close = true
                 } else {
+                    w.trace.enqueue(id, &mut e, w.n == 64);
                     let prev = (w.head + w.n + 63) % 64;
                     if w.n > 0 && matches!(e[0], 1 | 6 | 7 | 10) && w.events[prev][0] == e[0] {
                         w.events[prev] = e
                     } else if w.n == 64 {
+                        // Losing the result would keep an unused reservation
+                        // until window exit. Only defer the current dialog.
+                        if e[0] == 11 && w.download && e[1] == w.pick_generation {
+                            w.deferred_pick = true;
+                            return Ok(0);
+                        }
                         w.overflow = true;
                         return Err(EAGAIN);
                     } else {
-                        w.events[(w.head + w.n) % 64] = e;
+                        let tail = (w.head + w.n) % 64;
+                        if focused && clip_key(&e) != 0 {
+                            w.clip_keys |= 1 << tail;
+                        }
+                        w.events[tail] = e;
                         w.n += 1
                     }
                 }
@@ -554,17 +722,27 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
             Ok(0)
         }
         12 => with(|s| {
-            session(s)?.focus = id;
+            let old = session(s)?.focus;
+            if old != id {
+                if let Ok(w) = window(s, old) {
+                    w.clip_keys = 0;
+                    w.clip_op = 0;
+                }
+                session(s)?.focus = id;
+            }
             Ok(0)
         }),
         13 => {
             let mut bytes = [0; 4096];
-            let k = with(|s| {
+            let (k, requester) = with(|s| {
                 let d = session(s)?;
                 let src = &d.path[..core::mem::take(&mut d.pending)];
                 bytes[..src.len()].copy_from_slice(src);
-                Ok::<_, u64>(src.len())
+                Ok::<_, u64>((src.len(), d.requester))
             })?;
+            if arg != 0 && k != 0 {
+                output(pid, arg, &requester.to_le_bytes())?;
+            }
             if k > n {
                 return Err(E2BIG);
             }
@@ -580,8 +758,8 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
             window(s, id)?.manage = true;
             Ok(0)
         }),
-        16 => clip(pid, p, n, true),
-        17 => clip(pid, p, n, false),
+        16 => clip(pid, p, n, true, false),
+        17 => clip(pid, p, n, false, arg == 1),
         18 => {
             if arg > 1 || (arg == 1 && m.w < 1024) {
                 return Err(EINVAL);
@@ -594,7 +772,12 @@ pub(super) fn dispatch(pid: u32, f: Frame, fs: &mut Fs, c: &mut Console) -> Sys 
     }
 }
 
-fn clip(pid: u32, p: u64, n: usize, put: bool) -> Sys {
+fn clip_key(e: &[u32; 8]) -> u8 {
+    if e[0] != 2 || e[3] & 6 != 2 { return 0; }
+    match (e[1], e[2]) { (46, 3) => 23, (47, 22) => 24, _ => 0 }
+}
+
+fn clip(pid: u32, p: u64, n: usize, put: bool, terminal_paste: bool) -> Sys {
     let mut b = [0; 4096];
     if put {
         if n > b.len() {
@@ -602,8 +785,10 @@ fn clip(pid: u32, p: u64, n: usize, put: bool) -> Sys {
         }
         input(pid, p, &mut b[..n])?;
         core::str::from_utf8(&b[..n]).map_err(|_| EINVAL)?;
+        let browser = rights::mask(pid) & CAP_BROWSER != 0;
         with(|s| {
             let d = session(s)?;
+            d.browser_clip = browser;
             d.clip[..n].copy_from_slice(&b[..n]);
             d.len = n;
             Ok(n as u64)
@@ -612,6 +797,13 @@ fn clip(pid: u32, p: u64, n: usize, put: bool) -> Sys {
         let k = with(|s| {
             let d = session(s)?;
             b[..d.len].copy_from_slice(&d.clip[..d.len]);
+            if terminal_paste && d.browser_clip {
+                // Pasting a web selection must NOT send Enter, Tab,
+                // job-control characters or keyboard escapes to the PTY.
+                for v in &mut b[..d.len] {
+                    if v.is_ascii_control() { *v = b' '; }
+                }
+            }
             Ok::<_, u64>(d.len)
         })?;
         if k > n {
@@ -651,7 +843,15 @@ fn client(pid: u32, op: u64, p: u64, n: usize, arg: u64) -> Sys {
                 } else {
                     a.window = Some(
                         Owned::new(Window {
+                            trace: response::Trace::default(),
+                            scan: None,
                             manage: false,
+                            clip_keys: 0,
+                            clip_op: 0,
+                            save_picker: 0,
+                            download: false,
+                            pick_generation: 0,
+                            deferred_pick: false,
                             title,
                             events: [[0; 8]; 64],
                             head: 0,
@@ -675,11 +875,15 @@ fn client(pid: u32, op: u64, p: u64, n: usize, arg: u64) -> Sys {
             check(pid, p, 32, true)?;
             let e = with(|s| {
                 let w = window(s, pid)?;
+                w.clip_op = 0;
                 if core::mem::take(&mut w.close) {
                     return Ok([5, 0, 0, 0, 0, 0, 0, 0]);
                 }
                 if core::mem::take(&mut w.overflow) {
                     return Ok([9, 0, 0, 0, 0, 0, 0, 0]);
+                }
+                if core::mem::take(&mut w.deferred_pick) {
+                    return Ok([11, w.pick_generation, 0, 0, 0, 0, 0, 0]);
                 }
                 if w.n == 0 {
                     if arg == 0 {
@@ -691,6 +895,12 @@ fn client(pid: u32, op: u64, p: u64, n: usize, arg: u64) -> Sys {
                     return Err(BLOCKED);
                 }
                 let event = w.events[w.head];
+                let bit = 1u64 << w.head;
+                if w.clip_keys & bit != 0 {
+                    w.clip_op = clip_key(&event);
+                    w.clip_keys &= !bit;
+                }
+                w.trace.deliver(&event);
                 w.head = (w.head + 1) % 64;
                 w.n -= 1;
                 Ok(event)
@@ -714,6 +924,7 @@ fn client(pid: u32, op: u64, p: u64, n: usize, arg: u64) -> Sys {
                 } else {
                     dirty
                 };
+                a.trace.publish(spec[6], dirty);
                 a.ptr = arg;
                 a.w = w;
                 a.h = h;
@@ -722,10 +933,15 @@ fn client(pid: u32, op: u64, p: u64, n: usize, arg: u64) -> Sys {
             })
         }
         23 | 24 => {
-            if !with(|s| session(s).is_ok_and(|d| d.focus == pid)) {
-                return Err(EACCES);
-            }
-            clip(pid, p, n, op == 23)
+            let browser = rights::mask(pid) & CAP_BROWSER != 0;
+            with(|s| -> Sys<()> {
+                if session(s)?.focus != pid { return Err(EACCES); }
+                if browser && core::mem::take(&mut window(s, pid)?.clip_op) != op as u8 {
+                    return Err(EACCES);
+                }
+                Ok(())
+            })?;
+            clip(pid, p, n, op == 23, false)
         }
         25 => {
             let mut path = [0; 512];
@@ -733,11 +949,48 @@ fn client(pid: u32, op: u64, p: u64, n: usize, arg: u64) -> Sys {
                 return Err(EINVAL);
             }
             input(pid, p, &mut path[..n])?;
+            // Dialog request and cancellation carry no authority to open
+            // an arbitrary path on behalf of a client.
+            let save = path[0] == b'$' && matches!(n, 1 | 5);
+            if rights::mask(pid) & CAP_ADMIN == 0 && !save
+                && !matches!(&path[..n], b"?" | b"!" | b"^" | b"=" | b"~")
+            {
+                return Err(EACCES);
+            }
             with(|s| {
                 let d = session(s)?;
                 if d.pending != 0 || d.focus != pid {
                     return Err(EBUSY);
                 }
+                if save {
+                    let a = app(s, pid)?;
+                    if a.files.rights.mask & (CAP_NET | CAP_BROWSER) == 0 || a.reservation.is_some() {
+                        return Err(EACCES);
+                    }
+                    let w = window(s, pid)?;
+                    if w.download {
+                        return Err(EBUSY);
+                    }
+                    // Legacy one-byte '$' requests have generation zero.
+                    w.pick_generation = u32::from_le_bytes(path[1..5].try_into().unwrap());
+                    w.save_picker = 0;
+                    w.download = true;
+                }
+                // Keep the reservation attached to the picker until the
+                // request commits. A fault before GUI 25 drops its lease.
+                let chosen = match &path[..n] {
+                    [b':' | b'%' | b'+', rest @ ..] => rest,
+                    other => other,
+                };
+                if chosen.starts_with(b"/") && app(s, pid)?.reservation.is_some() {
+                    let pin = app(s, pid)?.reservation.take().unwrap();
+                    if pin.editor != 0 || &pin.path[..pin.len] != chosen {
+                        return Err(EACCES);
+                    }
+                    app(s, owner())?.reservation = Some(pin);
+                }
+                let d = session(s)?;
+                d.requester = pid;
                 d.path = path;
                 d.pending = n;
                 pulse(s);
@@ -746,6 +999,17 @@ fn client(pid: u32, op: u64, p: u64, n: usize, arg: u64) -> Sys {
         }
         _ => Err(ENOSYS),
     }
+}
+
+fn picker_target(pid: u32, id: u32) -> Sys<()> {
+    with(|s| {
+        if session(s)?.focus != pid || window(s, id)?.save_picker != pid
+            || (!window(s, id)?.download && app(s, id)?.doc.is_none())
+        {
+            return Err(EACCES);
+        }
+        Ok(())
+    })
 }
 
 pub(super) struct Document {
@@ -762,11 +1026,16 @@ fn document(pid: u32, f: Frame, fs: &mut Fs) -> Sys {
             return Err(EINVAL);
         }
         input(pid, f.rdx, data)?;
+        let grant = rights::current(pid);
+        grant.path(data, grant.mask & CAP_REPLACE == 0)?;
         if data[0] != b'/' || with(|s| app(s, pid).is_ok_and(|a| a.doc.is_some() || a.spooling)) {
             return Err(EBUSY);
         }
         let (id, _, dir) = fs.metadata(data).map_err(errno)?;
-        if dir || files::leased(id, true) {
+        if grant.mask & CAP_FILE != 0 && grant.object != id {
+            return Err(EACCES);
+        }
+        if dir || files::editor_busy(id, pid) {
             return Err(EBUSY);
         }
         let mut path = [0; 512];
@@ -836,4 +1105,262 @@ fn document(pid: u32, f: Frame, fs: &mut Fs) -> Sys {
     fs.draft_owner = 0;
     with(|s| app(s, pid).unwrap().doc = Some(d));
     result
+}
+
+// A picker holds one single-use reservation, never a directory capability
+// passed to the editor. An open request lives on the WM across picker exit.
+pub(super) struct Target {
+    pub id: u64,
+    pub parent: u64,
+    pub editor: u32,
+    sender: u32,
+    path: [u8; 512],
+    len: usize,
+}
+
+fn selection(pid: u32, id: u32, f: Frame, fs: &mut Fs) -> Sys {
+    if f.rdi == 51 {
+        with(|s| app(s, pid).unwrap().reservation = None);
+        return Ok(0);
+    }
+    let opening = f.rdi == 52;
+    if opening {
+        if id != 0 || !with(|s| session(s).is_ok_and(|d| d.focus == pid)) {
+            return Err(EACCES);
+        }
+    } else {
+        picker_target(pid, id)?;
+    }
+    let mut path = [0; 512];
+    let len = f.r10 as usize;
+    let name = path.get_mut(..len).ok_or(EINVAL)?;
+    input(pid, f.rdx, name)?;
+    if !rights::canonical(name) || name == b"/" {
+        return Err(EINVAL);
+    }
+    let mut system = crate::install::for_path(fs, name).map_err(errno)?;
+    if system.is_some() && !opening {
+        return Err(EACCES);
+    }
+    let vol = system.as_mut().unwrap_or(fs);
+    let parent = vol.destination(name).map_err(errno)?.0;
+    let object = match vol.metadata(name) {
+        Ok((_, _, true)) => return Err(EISDIR),
+        Ok((object, _, false)) => object,
+        Err(crate::fs::MISSING) if !opening => 0,
+        Err(e) => return Err(errno(e)),
+    };
+    let mut confirmed = None;
+    if f.rdi == 48 {
+        let grant = with(|s| app(s, pid)?.reservation.take().ok_or(EACCES))?;
+        if grant.editor != id || grant.sender != pid || grant.id != f.r8
+            || grant.path[..grant.len] != *name
+        {
+            return Err(EACCES);
+        }
+        if object != grant.id || parent != grant.parent {
+            return Err(EBUSY);
+        }
+        confirmed = Some(grant);
+    }
+    if opening && system.is_none() && files::leased(object, false) {
+        return Err(EBUSY);
+    }
+    if object != 0 && !opening {
+        rights::unpinned(object)?;
+        if files::leased(object, true) {
+            return Err(EBUSY);
+        }
+        fs.check_writable(object).map_err(errno)?;
+    }
+    if f.rdi != 48 {
+        let target = Owned::new(Target {
+            id: object,
+            parent,
+            sender: pid,
+            editor: id,
+            path,
+            len,
+        }).map_err(errno)?;
+        return with(|s| {
+            let slot = &mut app(s, pid)?.reservation;
+            if slot.is_some() {
+                return Err(EBUSY);
+            }
+            *slot = Some(target);
+            Ok(object)
+        });
+    }
+
+    if with(|s| window(s, id).is_ok_and(|w| w.download)) {
+        // The chosen name never comes from a response or from the worker.
+        // Keep both directory and existing object pinned across the transfer.
+        return with(|s| {
+            picker_download(s, id, pid)?;
+            app(s, id)?.reservation = confirmed;
+            Ok(0)
+        });
+    }
+
+    // Stream from the editor's current pieces, including spill. RustFS
+    // commits the replacement in one transaction. Never retire the source
+    // recovery point or switch the editor's document for "save a copy".
+    let mut d = with(|s| app(s, id)?.doc.take().ok_or(EBADF))?;
+    let old = fs.draft_owner;
+    fs.draft_owner = id;
+    let mut offset = 0;
+    let result = fs.replace_stream(name, d.edit.length, |v, bytes| {
+        if d.edit.bytes(v, offset, bytes)? != bytes.len() {
+            return Err("short editor read");
+        }
+        offset += bytes.len();
+        Ok(())
+    });
+    fs.draft_owner = old;
+    with(|s| app(s, id).unwrap().doc = Some(d));
+    result.map_err(errno)?;
+    Ok(0)
+}
+
+fn picker_download(s: &mut Scheduler, id: u32, picker: u32) -> Sys<()> {
+    let w = window(s, id)?;
+    if !w.download || w.save_picker != picker || app(s, id)?.reservation.is_some() {
+        return Err(EACCES);
+    }
+    Ok(())
+}
+
+pub(super) fn download_granted(pid: u32) -> bool {
+    with(|s| {
+        window(s, pid).is_ok_and(|w| w.download)
+            && app(s, pid).is_ok_and(|a| a.reservation.as_ref().is_some_and(|r| r.editor == pid))
+    })
+}
+
+// GUI 62 never accepts a pathname. Commit consumes the one-shot grant
+// even on failure; the supervisor serializes revalidation and publication.
+fn download_action(pid: u32, action: u32, fs: &mut Fs, c: &Console) -> Sys {
+    if action == 0 {
+        return Ok(download_granted(pid) as u64);
+    }
+    if !matches!(action, 1 | 2) {
+        return Err(EINVAL);
+    }
+    let grant = with(|s| {
+        let w = window(s, pid)?;
+        if !w.download {
+            return Err(EACCES);
+        }
+        let picker = core::mem::take(&mut w.save_picker);
+        w.download = false;
+        w.deferred_pick = false;
+        // While the question "Replace?" is on screen the lease still
+        // belongs to the picker (GUI 50), not to the browser (GUI 48).
+        // Closing the originating tab must release either form of lease.
+        if picker != 0 {
+            if let Ok(a) = app(s, picker) {
+                if a.reservation.as_ref().is_some_and(|r| r.editor == pid && r.sender == picker) {
+                    a.reservation = None;
+                }
+            }
+        }
+        Ok::<_, u64>(app(s, pid)?.reservation.take())
+    })?;
+    if action == 2 {
+        return Ok(0);
+    }
+    let grant = grant.ok_or(EACCES)?;
+    if grant.editor != pid {
+        return Err(EACCES);
+    }
+    let name = &grant.path[..grant.len];
+    let dest = fs.destination(name).map_err(errno)?;
+    if dest.0 != grant.parent || Some(dest) == c.editing {
+        return Err(EBUSY);
+    }
+    match fs.metadata(name) {
+        Ok((id, _, false)) if id == grant.id && id != 0 => {
+            rights::unpinned(id)?;
+            if files::leased(id, true) {
+                return Err(EBUSY);
+            }
+            fs.check_writable(id).map_err(errno)?;
+        }
+        Err(crate::fs::MISSING) if grant.id == 0 => {}
+        _ => return Err(EBUSY),
+    }
+    fs.publish_download(pid, name).map_err(errno)?;
+    with(|s| app(s, pid).unwrap().spooling = false);
+    Ok(0)
+}
+
+// A small, readable preference file. Neither operation accepts a pathname.
+// The revision is an optimistic-concurrency cookie, NOT a security token.
+fn bookmarks(pid: u32, op: u32, f: Frame, fs: &mut Fs, c: &Console) -> Sys {
+    const NAME: &[u8] = b"/browser.bookmarks";
+    const LIMIT: usize = 8192;
+    const BASIS: u64 = 14695981039346656037;
+    fn accumulate(h: u64, bytes: &[u8]) -> u64 {
+        bytes.iter().fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(1099511628211))
+    }
+    fn check_text(bytes: &[u8]) -> Sys<()> {
+        let text = core::str::from_utf8(bytes).map_err(|_| EINVAL)?;
+        if text.chars().any(|c| c != '\n' && c.is_control()) {
+            return Err(EINVAL);
+        }
+        Ok(())
+    }
+    let n = f.r10 as usize;
+    if n > LIMIT || op > 1 {
+        return Err(E2BIG);
+    }
+    with(|s| -> Sys<()> {
+        window(s, pid)?;
+        if op == 1 && session(s)?.focus != pid { return Err(EACCES); }
+        Ok(())
+    })?;
+    check(pid, f.r8, 8, true)?;
+    let mut revision = BASIS;
+    let size = match fs.metadata(NAME) {
+        Ok((_, _, true)) => return Err(EISDIR),
+        Ok((id, len, false)) => {
+            if len > LIMIT || (op == 0 && len > n) { return Err(E2BIG); }
+            if files::leased(id, op == 1) { return Err(EBUSY); }
+            if op == 1 {
+                rights::unpinned(id)?;
+                fs.check_writable(id).map_err(errno)?;
+            }
+            len
+        }
+        Err(crate::fs::MISSING) => 0,
+        Err(e) => return Err(errno(e)),
+    };
+    let mut data = Buffer::<u8, LIMIT>::filled(0).map_err(errno)?;
+    if size != 0 {
+        let mut at = 0;
+        fs.read(NAME, |part| {
+            let end = at + part.len();
+            data.get_mut(at..end).ok_or("invalid bookmarks length")?.copy_from_slice(part);
+            at = end;
+            Ok(())
+        }).map_err(errno)?;
+        if at != size { return Err(EIO); }
+        check_text(&data[..size])?;
+        revision = accumulate(revision, &data[..size]);
+    }
+    if op == 0 {
+        output(pid, f.rdx, &data[..size])?;
+        output(pid, f.r8, &revision.to_le_bytes())?;
+        return Ok(size as u64);
+    }
+    let mut seen = [0; 8];
+    input(pid, f.r8, &mut seen)?;
+    if revision != u64::from_le_bytes(seen) || Some(fs.destination(NAME).map_err(errno)?) == c.editing {
+        return Err(EBUSY);
+    }
+    input(pid, f.rdx, &mut data[..n])?;
+    check_text(&data[..n])?;
+    fs.write(NAME, &data[..n]).map_err(errno)?;
+    output(pid, f.r8, &accumulate(BASIS, &data[..n]).to_le_bytes())?;
+    Ok(0)
 }

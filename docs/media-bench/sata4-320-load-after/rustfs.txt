@@ -1,0 +1,2 @@
+RustFS v2 journal: 2 valid banks
+generation=2870 entries=19 temporary=0 recovery=0 recycled=0 lost=0

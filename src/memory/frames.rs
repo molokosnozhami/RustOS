@@ -231,6 +231,16 @@ impl Pool<'_> {
         end_exclusive: usize,
         owner: u32,
     ) -> Result<Phys> {
+        self.take_above(pages, align, LOW, end_exclusive, owner)
+    }
+    pub(crate) fn take_above(
+        &mut self,
+        pages: usize,
+        align: usize,
+        min: usize,
+        end_exclusive: usize,
+        owner: u32,
+    ) -> Result<Phys> {
         if pages == 0 || !align.is_power_of_two() || !(TABLE..TAIL).contains(&owner) {
             return Err(INVALID);
         }
@@ -241,7 +251,7 @@ impl Pool<'_> {
         let last = end.checked_sub(pages).ok_or(OOM)?;
         // The second pass may extend past hint for a run straddling it.
         for (start, max_start) in [(self.hint, last), (LOW / PAGE, last.min(self.hint - 1))] {
-            let mut p = start;
+            let mut p = start.max(min.div_ceil(PAGE));
             while let Some(at) = p.checked_next_multiple_of(align) {
                 if at > max_start {
                     break;

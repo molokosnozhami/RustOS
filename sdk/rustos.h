@@ -26,12 +26,34 @@ static inline size_t len(const char *p) {
 static inline int64_t pid(void) { return call(SYS_PID, 0, 0, 0, 0, 0); }
 static inline int64_t time_ms(void) { return call(SYS_TIME, 0, 0, 0, 0, 0); }
 static inline int64_t sleep_ms(uint64_t n) { return call(SYS_SLEEP, n, 0, 0, 0, 0); }
+typedef struct {
+    uint32_t fd, event;
+} WaitSource;
+_Static_assert(sizeof(WaitSource) == 8, "wait ABI");
+// Bit i: source i ready. Zero: deadline. Negative: -errno.
+static inline int64_t wait_any(const WaitSource *sources, size_t count, uint64_t until) {
+    return call(SYS_WAIT_ANY, (uintptr_t)sources, count, until, WAIT_VERSION, 0);
+}
+// No queued signal: -EAGAIN if the child has no pending v1 wait.
+static inline int64_t wait_cancel(uint32_t child) {
+    return call(SYS_WAIT_CANCEL, child, 0, 0, 0, 0);
+}
 static inline int64_t pages(int64_t delta) { return call(SYS_PAGES, delta, 0, 0, 0, 0); }
 static inline int64_t spawn(const char *av, size_t n) {
     return call(SYS_SPAWN, (uintptr_t)av, n, 0, 0, 0);
 }
 static inline int64_t exec(const char *av, size_t n) {
     return call(SYS_EXEC, (uintptr_t)av, n, 0, 0, 0);
+}
+// Explicit profile switch. Both argument blocks contain NUL-terminated
+// strings; the caller provides every byte including the final NUL.
+static inline int64_t prepare_linux(const char *av, size_t n, const char *env,
+                                    size_t bytes, uint32_t batch, int trace) {
+    return call(SYS_LINUX_PREPARE, (uintptr_t)av, n, (uintptr_t)env, bytes,
+                batch | ((uint64_t)(trace != 0) << 32));
+}
+static inline int64_t exec_linux(const char *av, size_t n, const char *env, size_t bytes) {
+    return call(SYS_LINUX_EXEC, (uintptr_t)av, n, (uintptr_t)env, bytes, 0);
 }
 static inline int64_t wait(int64_t child) { return call(SYS_WAIT, child, 0, 0, 0, 0); }
 static inline int64_t open(const char *p, uint64_t flags) {
@@ -98,3 +120,11 @@ static inline int64_t directory(const char *p, int op) {
 }
 static inline int64_t group(int id, int op) { return call(SYS_GROUP, id, op, 0, 0, 0); }
 static inline int64_t observe(int id, int block) { return call(SYS_CHECK, id, block, 0, 0, 0); }
+static inline int64_t rights(void) { return call(SYS_RIGHTS, 0, 0, 0, 0, 0); }
+static inline int64_t spawn_limited(const char *av, size_t n, uint64_t mask, const char *path) {
+    return call(SYS_LIMIT, (uintptr_t)av, n, mask, (uintptr_t)path, path ? len(path) : 0);
+}
+static inline int64_t realtime_utc(void) { return call(SYS_REALTIME, 0, 0, 0, 0, 0); }
+static inline int64_t random_bytes(void *dst, size_t n) {
+    return call(SYS_RANDOM, (uintptr_t)dst, n, 0, 0, 0);
+}

@@ -1,5 +1,6 @@
-//! RustOS ABI 1, static ELF64. Never switch to a half-built address space.
+//! RustOS ABI 1 and explicit Linux static ELF64. Never switch to a half-built address space.
 use super::*;
+use memory::paging::{LINUX_START, LINUX_END};
 pub const ARG_BYTES: usize = 4096;
 const MAX_ARGS: usize = 128;
 pub const PACK: usize = 16384;
@@ -56,6 +57,13 @@ struct Segment {
     flags: usize,
 }
 
+struct Image {
+    space: Space,
+    ip: usize,
+    phdr: usize,
+    phnum: usize,
+}
+
 impl File<'_> {
     fn sections(&mut self, h: &[u8]) -> Result<()> {
         let (off, n, names) = (word(h, 40), u16at(h, 60), u16at(h, 62));
@@ -85,7 +93,7 @@ impl File<'_> {
         }
         Ok(())
     }
-    fn image(&mut self) -> Result<(Space, usize)> {
+    fn image(&mut self, linux: bool) -> Result<Image> {
         let h = self.header::<64>(0)?;
         if &h[..4] != b"\x7fELF" {
             return Err("ELF: invalid magic");
@@ -115,6 +123,9 @@ impl File<'_> {
         let mut segments = [Segment::default(); 32];
         let mut count = 0;
         let mut entry = false;
+        let mut phdr = None;
+        let mut relro = None;
+        let (lo, hi) = if linux { (LINUX_START, LINUX_END) } else { (BASE, HEAP) };
         for i in 0..n {
             let p = self.header::<56>(ph + 56 * i)?;
             let flags = u32at(&p, 4);
@@ -124,6 +135,17 @@ impl File<'_> {
                 3 => return Err("ELF: interpreter unsupported"),
                 7 => return Err("ELF: TLS unsupported"),
                 0x6474e551 if flags & 1 != 0 => return Err("ELF: executable stack rejected"),
+                0x6474e552 if linux => {
+                    let start = word(&p, 16);
+                    let end = start.checked_add(word(&p, 40)).ok_or(BAD)?;
+                    if flags != 4 || end <= start || !end.is_multiple_of(PAGE)
+                        || relro.replace((start, end)).is_some()
+                    {
+                        return Err("ELF: invalid GNU_RELRO");
+                    }
+                    self.bounds(word(&p, 8), word(&p, 32))?;
+                    continue;
+                }
                 0 | 4 | 6 | 0x6474e551 => continue,
                 _ => return Err("ELF: unsupported program header"),
             }
@@ -150,8 +172,13 @@ impl File<'_> {
                 continue;
             }
             let limit = addr.checked_add(mem).ok_or("ELF: address overflow")?;
-            if addr < BASE || limit > HEAP {
+            if addr < lo || limit > hi {
                 return Err("ELF: outside image address range");
+            }
+            if linux && ph >= offset && ph + n * 56 <= offset + size {
+                if phdr.replace(addr + (ph - offset)).is_some() {
+                    return Err("ELF: ambiguous program header mapping");
+                }
             }
             let start = addr & !(PAGE - 1);
             let end = limit.next_multiple_of(PAGE);
@@ -172,14 +199,24 @@ impl File<'_> {
             };
             count += 1;
         }
-        if h[7..9] != [0xfe, 1] || u32at(&h, 48) != 0 {
+        if linux {
+            if !matches!(h[7..9], [0 | 3, 0]) || u32at(&h, 48) != 0 {
+                return Err("ELF: need System V or Linux ELF64");
+            }
+            if phdr.is_none() { return Err("ELF: program headers outside LOAD"); }
+            if let Some((a, b)) = relro {
+                if !segments[..count].iter().any(|s| s.flags == 6 && a >= s.addr && b <= s.addr + s.size) {
+                    return Err("ELF: GNU_RELRO outside RW file bytes");
+                }
+            }
+        } else if h[7..9] != [0xfe, 1] || u32at(&h, 48) != 0 {
             return Err("ELF: missing RustOS ABI v1 marker");
         }
         if !entry {
             return Err("ELF: entry not in executable file bytes");
         }
         self.sections(&h)?;
-        let mut space = Space::new()?;
+        let mut space = if linux { Space::new_linux()? } else { Space::new()? };
         for s in &segments[..count] {
             for va in (s.start..s.end).step_by(PAGE) {
                 space.map_zero(Virt(va), Access::ReadWrite)?;
@@ -191,7 +228,7 @@ impl File<'_> {
                     space.copy_out(at, &bytes[..n])?;
                     at += n;
                 }
-                if s.flags != 6 {
+                if s.flags != 6 || relro.is_some_and(|(a, b)| va >= (a & !(PAGE - 1)) && va < b) {
                     space.protect(
                         Virt(va),
                         if s.flags == 5 {
@@ -206,11 +243,20 @@ impl File<'_> {
                 }
             }
         }
-        Ok((space, ip))
+        Ok(Image { space, ip, phdr: phdr.unwrap_or(0), phnum: n })
     }
 }
 
 pub fn load(fs: &mut Volume<Disk>, args: &[u8], env: &[u8]) -> Result<(Space, Context)> {
+    load_profile(fs, args, env, false)
+}
+
+pub fn load_linux(fs: &mut Volume<Disk>, args: &[u8], env: &[u8]) -> Result<(Space, Context)> {
+    if !idle::has_syscall() { return Err("ELF: CPU lacks SYSCALL"); }
+    load_profile(fs, args, env, true)
+}
+
+fn load_profile(fs: &mut Volume<Disk>, args: &[u8], env: &[u8], linux: bool) -> Result<(Space, Context)> {
     if args.len() > PACK
         || env.len() > ARG_BYTES
         || (!env.is_empty() && env.last() != Some(&0))
@@ -219,7 +265,7 @@ pub fn load(fs: &mut Volume<Disk>, args: &[u8], env: &[u8]) -> Result<(Space, Co
     {
         return Err(ARGS);
     }
-    let mut argv = [0usize; MAX_ARGS + 68];
+    let mut argv = [0usize; MAX_ARGS + 80];
     let mut argc = 0;
     let mut start = 0;
     for (i, &v) in args.iter().enumerate() {
@@ -255,7 +301,7 @@ pub fn load(fs: &mut Volume<Disk>, args: &[u8], env: &[u8]) -> Result<(Space, Co
         return Err("executable busy");
     }
     let cursor = fs.open_cursor(path)?;
-    let (mut space, ip) = File { fs, cursor }.image()?;
+    let Image { mut space, ip, phdr, phnum } = File { fs, cursor }.image(linux)?;
     let top = space.map_stack(16)?.0;
 
     let envp = top - env.len();
@@ -278,7 +324,17 @@ pub fn load(fs: &mut Volume<Disk>, args: &[u8], env: &[u8]) -> Result<(Space, Co
             off = i + 1;
         }
     }
-    words += 2;
+    words += 1; // envp terminator
+    if linux {
+        // Only facts about this static image. No invented UID, entropy,
+        // CPU capabilities, VDSO, dynamic loader or system identity.
+        for pair in [[3, phdr], [4, 56], [5, phnum], [6, PAGE], [9, ip], [0, 0]] {
+            argv[words..words + 2].copy_from_slice(&pair);
+            words += 2;
+        }
+    } else {
+        words += 1; // native ABI reserved zero
+    }
     let sp = (strings - 8 * words) & !15;
     for (i, v) in argv[..words].iter().enumerate() {
         space.copy_out(sp + i * 8, &v.to_le_bytes())?;

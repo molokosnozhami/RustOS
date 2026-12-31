@@ -90,7 +90,7 @@ impl Blocks for Ram {
 }
 fn main() {
     let mut files = std::env::args().skip(1);
-    let mut disk = Ram::new(vec![[0; 512]; 16384]);
+    let mut disk = Ram::new(vec![[0; 512]; 32768]);
     for phase in 0..3 {
         let mut src = Ram::source(&files.next().unwrap());
         let h = read(&mut src, 128).unwrap();

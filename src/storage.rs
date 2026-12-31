@@ -5,7 +5,47 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
 const IO: &str = "disk I/O failed";
-const LIMIT: usize = 1_000_000;
+// A fixed poll count is not a time limit: a stalled host flush can take
+// longer than a million emulated port reads. Keep the loader's spin bound
+// and a fallback for a stopped PIT, but in the kernel use elapsed ticks.
+// Never reissue a command: a delayed write may have already reached disk.
+struct PollBudget {
+    remaining: usize,
+    #[cfg(not(loader))]
+    start: u64,
+    #[cfg(not(loader))]
+    last: u64,
+}
+impl PollBudget {
+    const BATCH: usize = 1_000_000;
+    fn new() -> Self {
+        Self {
+            remaining: Self::BATCH,
+            #[cfg(not(loader))]
+            start: crate::idle::now(),
+            #[cfg(not(loader))]
+            last: 0,
+        }
+    }
+    fn more(&mut self) -> bool {
+        if self.remaining > 0 {
+            self.remaining -= 1;
+            return true;
+        }
+        #[cfg(not(loader))]
+        {
+            let ticks = crate::idle::now().wrapping_sub(self.start);
+            if ticks > self.last && ticks < 5000 / crate::idle::TICK_MS {
+                // A hard bound remains even if interrupts stop after the
+                // first batch. Charge every extension to a new timer tick.
+                self.last = ticks;
+                self.remaining = Self::BATCH;
+                return true;
+            }
+        }
+        false
+    }
+}
 
 // The DMA areas must keep their offsets and stay below 4 GiB.
 #[repr(C, align(1024))]
@@ -288,6 +328,13 @@ impl Disk {
         if lba >= self.sectors {
             return Err("sector out of range");
         }
+        #[cfg(not(loader))]
+        let operation = match request {
+            Request::Identify(_) => "identify",
+            Request::Read(_) => "read",
+            Request::Write(_) => "write",
+            Request::Flush => "flush",
+        };
         let result = unsafe {
             match self.bus {
                 Bus::Ide(port) => ata(port, lba, request, self.extended),
@@ -296,6 +343,14 @@ impl Disk {
                 Bus::Ram(ref mut ram) => ram.issue(lba, request),
             }
         };
+        #[cfg(not(loader))]
+        if let Err(reason) = result {
+            use core::fmt::Write;
+            let _ = write!(
+                crate::Serial,
+                "storage: {operation} lba={lba}: {reason}\r\n"
+            );
+        }
         if result.is_ok() {
             if let Some(f) = self.completed {
                 f();
@@ -348,7 +403,8 @@ unsafe fn ata_wait(base: u16, data_ready: bool) -> Result<()> {
     for _ in 0..4 {
         inb(base + 0x206);
     }
-    for _ in 0..LIMIT {
+    let mut budget = PollBudget::new();
+    while budget.more() {
         let status = inb(base + 7);
         if status & 0x80 == 0 {
             if status == 0 || status & 0x21 != 0 {
@@ -510,7 +566,8 @@ unsafe fn ahci(port: usize, lba: u64, request: Request) -> Result<()> {
 }
 
 unsafe fn wait_clear(port: usize, register: usize, mask: u32) -> bool {
-    for _ in 0..1_000_000 {
+    let mut budget = PollBudget::new();
+    while budget.more() {
         if mmio_read32(port, register) & mask == 0 {
             return true;
         }

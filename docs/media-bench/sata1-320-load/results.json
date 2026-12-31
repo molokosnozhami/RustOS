@@ -1,0 +1,75 @@
+{
+  "player": {
+    "pid": 6,
+    "event": 3,
+    "guest_ms": 603490,
+    "position_ms": 600000,
+    "duration_ms": 600000,
+    "src": 14400,
+    "decoded": 14400,
+    "sent": 14314,
+    "skipped": 86,
+    "hidden": 0,
+    "worst_abs_av_ms": 89,
+    "last_abs_av_ms": 3,
+    "underruns": 0,
+    "read_ms": 11630,
+    "decode_ms": 9540,
+    "convert_ms": 1680,
+    "publish_ms": 930,
+    "first_abs_av_ms": 0,
+    "worst_gap_ms": 250,
+    "pcm_played": 28799519,
+    "muted": 0,
+    "volume": 80,
+    "seek_count": 0,
+    "width": 320,
+    "height": 240
+  },
+  "guest_s": 597.41,
+  "host_s": 599.999,
+  "host_thread_percent": {
+    "0": 23.38
+  },
+  "guest_busy_percent": 12.31,
+  "memory": {
+    "desktop": {
+      "used_KiB": 8191,
+      "free_KiB": 515580,
+      "peak_KiB": 8191
+    },
+    "playing": {
+      "used_KiB": 9599,
+      "free_KiB": 514172,
+      "peak_KiB": 9599
+    },
+    "finished": {
+      "used_KiB": 9343,
+      "free_KiB": 514428,
+      "peak_KiB": 9719
+    },
+    "closed": {
+      "used_KiB": 8195,
+      "free_KiB": 515576,
+      "peak_KiB": 9719
+    }
+  },
+  "background_reads": 60,
+  "capture": {
+    "wav_seconds": 599.98,
+    "pulses": 600,
+    "wrong_side": 0,
+    "wrong_hz": 0,
+    "width_outside_30_55ms": 0,
+    "min_period_ms": 1000,
+    "max_period_ms": 1000,
+    "period_errors_over_20ms": 0,
+    "span_error_ms": 0
+  },
+  "goal": {
+    "frames_99_percent": true,
+    "av_100ms": true,
+    "no_underruns": true,
+    "wav_markers": true
+  }
+}

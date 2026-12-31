@@ -26,7 +26,7 @@ close_vm() {
 
 expect() {
     local delim=${2:-$}
-    if ! IFS= read -r -t 15 -u "$output" -d "$delim" response; then
+    if ! IFS= read -r -t "${prompt_timeout:-15}" -u "$output" -d "$delim" response; then
         echo "timeout waiting for '$1': $response" >&2
         exit 1
     fi

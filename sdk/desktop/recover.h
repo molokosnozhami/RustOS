@@ -4,7 +4,7 @@ typedef struct {
     char name[1032];
 } Recovery;
 static Recovery current;
-static int picked, previewing;
+static int picked, previewing, restore_edit;
 static uint64_t part, next_part, back_pages[64];
 static unsigned back_count;
 static void recovery_action(int kind) {
@@ -15,6 +15,8 @@ static void recovery_action(int kind) {
     else {
         picked = previewing = 0;
         status(kind == DROP ? "Точка удалена" : "Создана отдельная копия");
+        if (kind == RESTORE && restore_edit && picker_open(entry, 0) < 0)
+            status("Копия создана. Откройте через Ctrl+O");
     }
 }
 static void recovery_draw(void) {
@@ -79,7 +81,7 @@ static void recovery_draw(void) {
         button(6 + w, H - 57, w, "Копия", 1);
         button(8 + 2 * w, H - 57, w, "Удалить", 0);
     }
-    foot("Enter   C   Del   Esc  Отложить");
+    foot("C: копия   E: копия в редакторе   Esc");
 }
 static void recovery_event(Event e) {
     int k = e.t == KEY ? e.a : 0;
@@ -127,10 +129,11 @@ static void recovery_event(Event e) {
         previewing = 1;
         part = back_count = 0;
     }
-    if (k == 46) {
+    if (k == 46 || k == 18) {
+        restore_edit = k == 18;
         char b[24], name[64];
         join(name, sizeof name, "/restored-", dec(b + 24, current.key));
-        dialog(RESTORE, "Новый файл (полный путь)", name);
+        dialog(RESTORE, restore_edit ? "Создать копию и открыть" : "Новый файл (полный путь)", name);
     }
     if (k == 83) {
         dialog(DROP, "Удалить точку восстановления?", 0);

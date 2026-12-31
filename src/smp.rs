@@ -240,7 +240,7 @@ pub fn start(ids: Topology) {
         if !on || id == bsp {
             continue;
         }
-        let Ok(stack) = memory::Pages::new(STACK) else {
+        let Ok(stack) = memory::Pages::ap_stack(STACK) else {
             break;
         };
         WORKERS[id]

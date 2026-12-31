@@ -1,8 +1,6 @@
 static int process, choice, task_sel, task_top;
 static uint64_t ticks, idle;
 static int load;
-static char url[512], body[4097];
-static int loading;
 static void task_draw(void) {
     uint64_t m[16];
     info(0, 0, m);
@@ -121,101 +119,4 @@ static void setting_event(Event e) {
         r = gui(25, 0, "@", 1, 0);
     result(r);
 }
-static void web_draw(void) {
-    field(10, 10, W - 84, url);
-    button(W - 67, 11, 57, "GET", 1);
-    int x = 13, y = 58;
-    const char *s = body;
-    while (*s && y < H - 47) {
-        U c = rune(&s);
-        if (c == '\n' || x + 8 > W - 10) {
-            x = 13;
-            y += LH;
-        }
-        if (c >= 32) {
-            glyph(x, y, c, t.text);
-            x += CW;
-        }
-    }
-    foot("HTTP   /   Enter для загрузки");
-}
-// The child always writes at most one pipe's capacity. The window can
-// therefore wait for its exit asynchronously, then read without blocking.
-static int web_fetch(const char *address) {
-    Http h;
-    int r = http_open(&h, address), n = 0;
-    if (r >= 0) {
-        while (n < 4096) {
-            const unsigned char *p;
-            r = http_read(&h, &p);
-            if (r <= 0)
-                break;
-            for (int k = 0; k < r && n < 4096; k++)
-                body[n++] = p[k];
-        }
-        http_close(&h);
-    }
-    if (r == -ENODEV || r == -ENETUNREACH || r == -ENETDOWN)
-        return 2;
-    return r < 0 || write_all(1, body, n) < 0;
-}
-static int web_fd;
-static void web_cancel(void) {
-    if (!loading)
-        return;
-    group(loading, 4);
-    observe(loading, 0);
-    if (web_fd >= 0)
-        close(web_fd);
-    loading = 0;
-    status("Отменено");
-    print("HTTP window: cancelled\n");
-}
-static void web_event(Event e) {
-    if (loading) {
-        if (e.t == KEY && e.a == 1) {
-            web_cancel();
-            return;
-        }
-        int r = observe(loading, 0);
-        if (r == 256 || r == 257) {
-            if (e.t == TIMER)
-                dirty = 0;
-            else
-                status("Загрузка... Esc отменить");
-            return;
-        }
-        int n = !r ? read(web_fd, body, sizeof body - 1) : -1;
-        close(web_fd);
-        loading = 0;
-        if (n < 0) {
-            status(r == 2 ? "Нет сети" : "Ошибка HTTP");
-            print("HTTP window: error\n");
-        } else {
-            body[n] = 0;
-            status(n == 4096 ? "Первые 4 КиБ" : "Получено");
-            print("HTTP window: received ");
-            number(n);
-            print(" bytes\n");
-        }
-    } else if ((e.t == KEY && e.a == 28) || (click(e) && e.b < 42 && e.a >= W - 73)) {
-        char args[15 + sizeof url] = "/bin/tiles\0get";
-        copystr(args + 15, url, sizeof url);
-        int id = call(SYS_PREPARE, (uintptr_t)args, 16 + len(url), (uintptr_t)args, 0, 0);
-        if (id < 0) {
-            result(id);
-            return;
-        }
-        loading = id;
-        web_fd = call(SYS_CONNECT, 0, id, 0, 0, 0);
-        if (web_fd < 0 || group(id, 2) < 0) {
-            web_cancel();
-            status("Ошибка запуска HTTP");
-            return;
-        }
-        status("Загрузка... Esc отменить");
-    } else if (e.t == KEY && e.b == 21)
-        url[0] = 0;
-    else if (e.t == KEY)
-        textkey(e, url, sizeof url);
-}
+#include "web.h"

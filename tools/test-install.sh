@@ -19,10 +19,19 @@ done
 rustc -O --edition 2021 tools/ab-model.rs -o "$work/model"
 "$work/model" "$work/v1" "$work/v2" "$work/v1" "$work/partial"
 cp --reflink=auto target/rust-os.img "$work/control"
+# Two reservations for the larger system with rustls and the browser.
+# Keep identical target/control capacities for the duplicate-ID test.
+truncate -s 16M "$work/control"
 copy control original
-truncate -s 8M "$work/blank"
+truncate -s 16M "$work/blank"
 copy blank disk
-hmp(){ printf '%s\n' "$*" | socat -t .12 - "UNIX-CONNECT:$work/hmp" >>"$work/hmp.log"; }
+mkfifo "$work/hmp.in" "$work/hmp.out"
+exec 8<>"$work/hmp.in"
+cat "$work/hmp.out" >>"$work/hmp.log" &
+drain=$!
+exec 9<>"$work/hmp.out"
+trap 'if [[ -n ${pid:-} ]]; then kill "$pid" 2>/dev/null || true; fi; kill "$drain" 2>/dev/null || true' EXIT
+hmp(){ printf '%s\n' "$*" >&8; sleep .12; }
 stop(){
     hmp quit
     wait "$pid"
@@ -49,7 +58,7 @@ start(){
     coproc VM { exec timeout 110s qemu-system-x86_64 -machine "$machine" -smp "$cpus" -m 512M -display none -nic none \
         "${args[@]}" -drive "file=$work/disk,if=none,id=dst,format=raw" \
         -device "ide-hd,drive=dst,bus=ide.$port,unit=0,serial=${serial:-R09RW-TEST001}" \
-        -serial stdio -monitor "unix:$work/hmp,server=on,wait=off"; }
+        -serial stdio -monitor "pipe:$work/hmp"; }
     pid=$VM_PID
     input=${VM[1]}
     output=${VM[0]}
@@ -104,7 +113,7 @@ cmd 'install plan 0' 'error: insufficient'
 stop
 cmp "$work/disk" "$work/small"
 copy blank disk
-printf 'foreign' | dd of="$work/disk" bs=512 seek=16383 conv=notrunc status=none
+printf 'foreign' | dd of="$work/disk" bs=512 seek=32767 conv=notrunc status=none
 copy disk foreign
 start v1
 prompt

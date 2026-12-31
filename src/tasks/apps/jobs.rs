@@ -8,11 +8,48 @@ pub(super) fn prepare(pid: u32, f: Frame, fs: &mut Fs, c: &Console) -> Sys {
     let env = env.get_mut(..f.r10 as usize).ok_or(E2BIG)?;
     input(pid, f.rdi, args)?;
     input(pid, f.rdx, env)?;
+    let mask = rights::mask(pid);
+    if matches!(f.rax, SYS_LINUX_PREPARE | SYS_LINUX_EXEC) {
+        rights::executable(pid, args)?;
+        if f.rax == SYS_LINUX_EXEC {
+            if f.r8 != 0 { return Err(EINVAL); }
+            return replace(fs, pid, args, env, true).map(|_| 0).map_err(linux::load_error);
+        }
+        let trace = f.r8 & (1 << 32) != 0;
+        if trace && mask & CAP_ADMIN == 0 { return Err(EACCES); }
+        let batch = u32::try_from(f.r8 & !(1 << 32)).map_err(|_| EINVAL)?;
+        if batch != 0 { with(|s| check_child(s, pid, batch))?; }
+        return start_profile(fs, pid, args, env, Some((batch, c.root)), None, Some(trace))
+            .map(u64::from).map_err(linux::load_error);
+    }
+    if f.r8 == u64::MAX - 1 {
+        if mask & (CAP_ADMIN | CAP_BROWSER) == 0 || !args.starts_with(b"/bin/raster\0") {
+            return Err(EACCES);
+        }
+        return start(fs, pid, args, env, Some((0, c.root)), Some(rights::Rights::RASTER_WORKER))
+            .map(u64::from)
+            .map_err(errno);
+    }
+    // No inherited terminal, files, clipboard or execution rights. CONNECT
+    // will supply only stdout before this stopped network child runs.
+    if f.r8 == u64::MAX {
+        if mask & CAP_BROWSER != 0 && !args.starts_with(b"/bin/net\0--stream\0") {
+            return Err(EACCES);
+        }
+        if mask & (CAP_BROWSER | CAP_NET) == 0 {
+            return Err(EACCES);
+        }
+        rights::executable(pid, args)?;
+        return start(fs, pid, args, env, Some((0, c.root)), Some(rights::Rights::NETWORK_WORKER))
+            .map(u64::from)
+            .map_err(errno);
+    }
     let batch = u32::try_from(f.r8).map_err(|_| EINVAL)?;
     if batch != 0 {
         with(|s| check_child(s, pid, batch))?;
     }
-    start(fs, pid, args, env, Some((batch, c.root)))
+    rights::executable(pid, args)?;
+    start(fs, pid, args, env, Some((batch, c.root)), None)
         .map(u64::from)
         .map_err(errno)
 }
@@ -31,7 +68,11 @@ pub(super) fn seed(pid: u32, f: Frame) -> Sys {
         return Ok(elf::HEAP as u64);
     }
     let child = u32::try_from(f.rdi).map_err(|_| ECHILD)?;
-    with(|s| check_child(s, pid, child))?;
+    with(|s| {
+        check_child(s, pid, child)?;
+        if s.procs[child].resources.space.linux() { return Err(EACCES); }
+        Ok(())
+    })?;
     let mut page = [0; PAGE];
     let bytes = page
         .get_mut(..f.rdx as usize)
@@ -191,6 +232,7 @@ pub(super) fn directory(pid: u32, f: Frame, fs: &mut Fs) -> Sys {
         1 => fs.mkdir(path),
         2 => {
             let id = fs.metadata(path).map_err(errno)?.0;
+            rights::unpinned(id)?;
             let mut used = false;
             with(|s| {
                 s.procs

@@ -23,18 +23,25 @@ for i in {1..100}; do
     sleep .02
 done
 read -r port < "$work/log"
-mon(){ "$work/peer" "$work/monitor" "$*"; }
+# Private FIFO works also on hosts where AF_UNIX is unavailable.
+mkfifo "$work/monitor.in" "$work/monitor.out"
+exec 8<>"$work/monitor.in" 9<>"$work/monitor.out"
+mon(){
+    printf '%s\n' "$*" >&8
+    if [[ $1 != quit ]]; then
+        local reply
+        IFS= read -r -t 10 -d ')' reply <&9
+        [[ $reply == *"(qemu" ]]
+    fi
+}
 coproc VM { timeout 65s qemu-system-x86_64 -S -machine q35 -smp 1 -m "$mem" -display none \
     -drive "file=$work/disk.img,format=raw,if=ide,index=0" \
     -netdev "socket,id=lan,connect=127.0.0.1:$port" -device e1000,id=nic,netdev=lan,romfile= \
-    -monitor "unix:$work/monitor,server=on,wait=off" -serial stdio; }
+    -monitor "pipe:$work/monitor" -serial stdio; }
 pid=$VM_PID
 input=${VM[1]}
 output=${VM[0]}
-for i in {1..100}; do
-    [[ -S "$work/monitor" ]] && break
-    sleep .02
-done
+IFS= read -r -t 10 -d ')' greeting <&9
 mon set_link nic off
 mon cont
 expect 'RustFS mounted on /'
@@ -65,10 +72,11 @@ rg '^PASS' "$work/log"
 coproc VM { timeout 35s qemu-system-x86_64 -machine pc -smp 1 -m 512M -display none \
     -drive "file=$work/disk.img,format=raw,if=ide,index=0" \
     -netdev user,id=lan,ipv6=off -device e1000,id=nic,netdev=lan,romfile= \
-    -monitor "unix:$work/monitor,server=on,wait=off" -serial stdio; }
+    -monitor "pipe:$work/monitor" -serial stdio; }
 pid=$VM_PID
 input=${VM[1]}
 output=${VM[0]}
+IFS= read -r -t 10 -d ')' greeting <&9
 expect 'RustFS mounted on /'
 command_line 'net static 10.0.2.55/24 10.0.2.2 10.0.2.3' '10.0.2.55'
 command_line 'net dhcp' 'IPv4 10.0.2.15/24'

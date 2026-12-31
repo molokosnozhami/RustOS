@@ -1,4 +1,6 @@
-//! x86-64 four-level paging. Slot 0 is shared supervisor memory.
+//! x86-64 four-level paging. Native slot 0 is shared supervisor memory.
+//! A Linux root replaces one 2 MiB PDE of the identity map with a
+//! private user PT. Sibling branches stay supervisor-only.
 //! Slot 1 is private; all intermediate user entries allow RW and execution,
 //! while the leaf grants exactly the requested access.
 use super::{frames::*, locked, State};
@@ -14,6 +16,8 @@ const NX: usize = 1 << 63;
 const MASK: usize = 0x000f_ffff_ffff_f000;
 const INVALID: &str = "invalid virtual mapping";
 pub const BASE: usize = 1 << 39;
+pub const LINUX_START: usize = 0x400000;
+pub const LINUX_END: usize = LINUX_START + 512 * PAGE;
 
 #[derive(Clone, Copy)]
 pub struct Virt(pub usize);
@@ -25,6 +29,7 @@ pub enum Access {
 }
 pub struct Space {
     root: Phys,
+    linux: bool,
     stack_guards: Option<(usize, usize)>,
 }
 
@@ -315,10 +320,47 @@ impl Space {
             set(root, 0, read(s.root, 0));
             Ok(Self {
                 root,
+                linux: false,
                 stack_guards: None,
             })
         })
     }
+    pub fn linux(&self) -> bool { self.linux }
+
+    pub fn new_linux() -> Result<Self> {
+        // A diagnostic kernel may deliberately grow past 4 MiB. Never
+        // overlay code, static data, the IDT or kernel continuations.
+        if kernel_end() > LINUX_START {
+            return Err("ELF: Linux window overlaps kernel image");
+        }
+        let mut space = Self::new()?;
+        space.linux = true;
+        locked(|s| -> Result<()> {
+            let kpdpt = frame(read(s.root, 0));
+            let kpd = frame(read(kpdpt, 0));
+            set(space.root, 0, 0);
+            let pdpt = s.child(space.root, 0, USER | WRITE)?;
+            let pd = s.child(pdpt, 0, USER | WRITE)?;
+            // Only the static 4 GiB supervisor map. Never clone the
+            // dynamically changing kernel regions above it.
+            for i in 1..4 {
+                set(pdpt, i, read(kpdpt, i) & !USER);
+            }
+            for i in 0..512 {
+                if i != index(LINUX_START, 1) {
+                    set(pd, i, read(kpd, i) & !USER);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(space)
+    }
+
+    fn user_range(&self, addr: usize, end: usize) -> bool {
+        (addr >= BASE && end <= 2 * BASE)
+            || (self.linux && addr >= LINUX_START && end <= LINUX_END)
+    }
+
     // User pages are private, never MMIO or shared kernel mappings. Walk
     // the inactive tree, then use the supervisor identity map. No user
     // address is ever dereferenced, even if a process supplies a bad RSP.
@@ -340,7 +382,7 @@ impl Space {
             return Ok(());
         }
         let end = addr.checked_add(n).ok_or(INVALID)?;
-        if addr < BASE || end > 2 * BASE {
+        if !self.user_range(addr, end) {
             return Err(INVALID);
         }
         for page in ((addr & !(PAGE - 1))..end).step_by(PAGE) {
@@ -377,7 +419,7 @@ impl Space {
             let mut n = 1;
             for i in 0..512 {
                 let e = read(t, i);
-                if e & PRESENT != 0 {
+                if e & (PRESENT | USER) == (PRESENT | USER) {
                     n += if level == 0 {
                         1
                     } else {
@@ -387,18 +429,13 @@ impl Space {
             }
             n
         }
-        let e = read(self.root, 1);
-        if e & PRESENT == 0 {
-            1
-        } else {
-            1 + count(frame(e), 2)
-        }
+        count(self.root, 3)
     }
     fn owner(&self) -> u32 {
         (self.root.0 / PAGE) as u32
     }
     fn path(&self, va: Virt) -> Result<[Phys; 4]> {
-        if !va.0.is_multiple_of(PAGE) || !(BASE..2 * BASE).contains(&va.0) {
+        if !va.0.is_multiple_of(PAGE) || !self.user_range(va.0, va.0.saturating_add(PAGE)) {
             return Err(INVALID);
         }
         let mut path = [Phys(0); 4];
@@ -514,7 +551,7 @@ impl Space {
     fn destroy(&self, s: &mut State, t: Phys, level: usize) {
         for i in 0..512 {
             let e = read(t, i);
-            if e & PRESENT == 0 {
+            if e & (PRESENT | USER) != (PRESENT | USER) {
                 continue;
             }
             if level == 0 {
@@ -544,11 +581,22 @@ impl Drop for Space {
     fn drop(&mut self) {
         locked(|s| {
             assert_ne!(self.root, active());
-            let e = read(self.root, 1);
-            if e & PRESENT != 0 {
-                self.destroy(s, frame(e), 2);
-            }
-            s.drop_table(self.root);
+            self.destroy(s, self.root, 3);
         });
     }
+}
+
+// The scheduler's own storage, frame allocator metadata and data pages
+// may have physical addresses in the overlaid window. Use only a BSP
+// stack copy of Context under the guest CR3. Interrupts stay disabled
+// until enter_user's IRETQ; the trap returns with IF=0.
+#[inline(never)]
+pub unsafe fn enter_linux(root: Phys, context: crate::idle::Context) -> (crate::idle::Context, u64) {
+    let mut local = context;
+    let old = active();
+    asm!("cli", options(nostack));
+    load(root);
+    let addr = crate::idle::enter_user(&mut local);
+    load(old);
+    (local, addr)
 }

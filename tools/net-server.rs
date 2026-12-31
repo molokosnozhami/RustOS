@@ -45,8 +45,9 @@ fn reply(mut s: TcpStream) -> io::Result<()> {
             }
             s.write_all(b"0\r\nExtra: ok\r\n\r\n")
         }
-        "/go" | "/loop" | "/secure" => {
+        "/fragment" | "/go" | "/loop" | "/secure" => {
             let loc = match path {
+                "/fragment" => "/go#chapter",
                 "/loop" => "/loop",
                 "/secure" => "https://local.test/",
                 _ => "/chunk",
@@ -60,6 +61,7 @@ fn reply(mut s: TcpStream) -> io::Result<()> {
             length(&mut s, 1000)?;
             s.write_all(b"short")
         }
+        "/bad204" => s.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 1000\r\n\r\n"),
         "/bad" => s.write_all(
             b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
         ),
@@ -137,7 +139,7 @@ fn main() -> io::Result<()> {
     let udp = UdpSocket::bind(addr)?;
     thread::spawn(move || dns(udp));
     std::fs::write(dir.join("binary"), data())?;
-    let port=addr.port();
+    let port = addr.port();
     std::fs::write(dir.join("demo-net"), format!(
         "net dhcp && ping -c 1 10.0.2.2 && net static 10.0.2.15/24 10.0.2.2 10.0.2.2:{port} && resolve demo.test && fetch -o /hello.txt http://demo.test:{port}/go && net stats\n"
     ))?;
